@@ -1,0 +1,68 @@
+# Pushing a tag such as v0.1.0 makes a release with downloads, and the Docker image.
+name: release
+on:
+  push:
+    tags: [ "v*" ]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag has to be the version in Directory.Build.props
+        run: grep -F "<Version>${GITHUB_REF_NAME#v}</Version>" Directory.Build.props
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 11.0.x }
+      - run: dotnet test tests/Zefirin.Tests
+
+  image:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and push
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          image=ghcr.io/${GITHUB_REPOSITORY,,}
+          tags=(-t "$image:$version")
+          case $version in *-*) ;; *) tags+=(-t "$image:latest") ;; esac
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx create --use
+          docker buildx build --platform linux/amd64,linux/arm64 "${tags[@]}" --push .
+
+  # After the image, as the release says how to use it.
+  downloads:
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 11.0.x }
+      - name: Build
+        run: |
+          mkdir out
+          for system in win-x64 linux-x64 linux-arm64; do
+            name=zefirin-${GITHUB_REF_NAME#v}-$system
+            dotnet publish src/Zefirin.Server -c Release -r $system --self-contained -p:DebugType=none -o "$name"
+            case $system in win-*) zip -qr "out/$name.zip" "$name" ;; *) tar -czf "out/$name.tar.gz" "$name" ;; esac
+          done
+          (cd out && sha256sum * > SHA256SUMS)
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case $GITHUB_REF_NAME in *-*) kind=--prerelease ;; *) kind=--latest ;; esac
+          gh release create "$GITHUB_REF_NAME" out/* --verify-tag --generate-notes $kind
