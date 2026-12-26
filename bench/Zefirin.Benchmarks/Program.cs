@@ -4,9 +4,9 @@ using Zefirin.Storage;
 // Compares the segment engine with the obvious alternative, one fsynced file per blob, on the same disk.
 // Usage: dotnet run -c Release --project bench/Zefirin.Benchmarks [folder]
 // With "start" as second argument, it measures how long a start takes, and what a dictionary saves. A number of files may follow.
-// With "http" and a JSON file as second and third, it compares running servers over HTTP; see the README. Sizes in KB may follow.
-// With "burst", the same JSON file and a folder with photos, it measures downloads while images are processed; see the README.
-// With "jpeg", a folder with photos and the folder of libjxl, it measures storing JPEGs as JPEG XL; see the README.
+// With "http" and a JSON file as second and third, it compares running servers over HTTP; see docs/development.md. Sizes in KB may follow.
+// With "burst", the same JSON file and a folder with photos, it measures downloads while images are processed; see docs/development.md.
+// With "jpeg", a folder with photos and the folder of libjxl, it measures storing JPEGs as JPEG XL; see docs/development.md.
 
 const int writers = 64;
 if (args.ElementAtOrDefault(1) == "http")
