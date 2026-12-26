@@ -56,18 +56,20 @@ public sealed class LargeUploadTests : StorageTestBase
         }
     }
 
-    [Fact]
-    public async Task A_project_can_be_deleted_during_an_upload()
+    [Theory]
+    [InlineData(int.MaxValue)]
+    [InlineData(1_200_000)] // The client leaves as well.
+    public async Task A_project_can_be_deleted_during_an_upload(int breaksAt)
     {
         var data = Data(1_500_000);
         await using var engine = await StorageEngine.OpenAsync(Options());
         await Put(engine, "a", data);
-        var pieces = new Pieces(data) { WaitsAt = 1_100_000 };
+        var pieces = new Pieces(data, breaksAt) { WaitsAt = 1_100_000 };
         var upload = engine.PutAsync(Project, "b", "application/octet-stream", pieces);
         await pieces.Waiting;
         await engine.DropProjectAsync(Project);
         pieces.Continue();
-        await Assert.ThrowsAsync<StorageException>(() => upload);
+        Assert.Equal(StorageError.ProjectDeleted, (await Assert.ThrowsAsync<StorageException>(() => upload)).Error);
         Assert.Equal(0, ExternalFiles());
     }
 

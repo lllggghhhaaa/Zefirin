@@ -119,7 +119,9 @@ public sealed class EventTests : ApiTestBase
         await Until(() => Query("d0", "SELECT id FROM deliveries").Count == 0);
 
         _status = 500;
+        var tried = _tried;
         await Put("c", "1");
+        await Until(() => _tried > tried); // Refused, so that no request is on its way any more.
         Assert.Equal(HttpStatusCode.NoContent, await Status(_admin.DeleteAsync($"{Shop}/webhooks/app")));
         _status = 200;
         await Put("d", "1");

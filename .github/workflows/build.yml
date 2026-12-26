@@ -13,7 +13,7 @@ jobs:
       matrix:
         os: [ ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest ]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 40 # Windows takes about 20.
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4

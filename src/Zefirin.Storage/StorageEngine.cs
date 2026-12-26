@@ -723,6 +723,11 @@ public sealed partial class StorageEngine : IAsyncDisposable
             committed = true;
             throw;
         }
+        catch (IOException) when (index.Dropped)
+        {
+            // Its folder was deleted during the upload, and on Unix a folder that is gone can't be flushed.
+            throw ProjectDeleted();
+        }
         finally
         {
             ArrayPool<byte>.Shared.Return(buffer);
