@@ -17,7 +17,7 @@ public sealed record Project(
     ProjectLimits? Limits = null, IReadOnlyDictionary<string, StoredConnection>? Connections = null, VersionSettings? Versions = null,
     IReadOnlyDictionary<string, BackupJob>? Backups = null,
     IReadOnlyDictionary<string, StoredWebhook>? Webhooks = null, CdnSettings? Cdn = null, OriginSettings? Origin = null,
-    ImmutableDictionary<string, StoredFocus>? Focus = null, IReadOnlyList<PathRule>? Rules = null, ColdSettings? Cold = null)
+    ImmutableDictionary<string, StoredFocus>? Focus = null, IReadOnlyList<PathRule>? Rules = null, ColdSettings? Cold = null, bool StorePngAsJxl = false)
 {
     /// <summary>Null if none is set for this content.</summary>
     public FocusPoint? FocusOf(Storage.FileEntry file) => Focus?.GetValueOrDefault(file.Path) is { } focus && focus.Sha256 == file.Hash.ToString() ? focus.Point : null;

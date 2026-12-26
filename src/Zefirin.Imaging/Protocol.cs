@@ -17,6 +17,9 @@ public sealed record ImageJob(
 {
     public const string Info = "info", Basic = "basic";
 
+    /// <summary>Between PNG and JPEG XL without loss, at full size and with the color profile. Packing fails if it isn't worth it or a pixel would change.</summary>
+    public const string PngPack = "png-pack", PngUnpack = "png-unpack";
+
     /// <summary>For workers started with a library for JPEG XL. Unpacking gets the length of the JPEG as Width.</summary>
     public const string JpegTest = "jpeg-test", JpegPack = "jpeg-pack", JpegUnpack = "jpeg-unpack";
 }

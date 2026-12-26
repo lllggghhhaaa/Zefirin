@@ -24,11 +24,12 @@ public sealed record CreateProject(string Slug, string? Name);
 /// <param name="OldVersions">Replaced and deleted files that are kept. They are in none of the other numbers.</param>
 /// <param name="OldVersionStoredBytes">What keeping them takes on the drives.</param>
 /// <param name="Saved">Of the files and their old versions.</param>
+/// <param name="StorePngAsJxl">See UpdateProject.</param>
 /// <param name="PublicPaths">Files whose path starts with one of these can be read by anyone, at their PublicUrl.</param>
 public sealed record ProjectInfo(
     Guid Id, string Slug, string Name, DateTimeOffset Created, int Files, long Bytes, long StoredBytes, long UploadBytes, ProjectLimits Limits, IReadOnlyList<string> PublicPaths,
     IReadOnlyDictionary<string, ImagePreset> Presets, VersionSettings? Versions = null, int OldVersions = 0, long OldVersionBytes = 0,
-    OriginSettings? Origin = null, IReadOnlyList<PathRule>? Rules = null, ColdInfo? Cold = null, long OldVersionStoredBytes = 0, SavingsInfo? Saved = null);
+    OriginSettings? Origin = null, IReadOnlyList<PathRule>? Rules = null, ColdInfo? Cold = null, long OldVersionStoredBytes = 0, SavingsInfo? Saved = null, bool StorePngAsJxl = false);
 
 /// <summary>What saves space, for one copy of each file. Each byte is saved by only one of these.</summary>
 /// <param name="Compression">Compressed with zstd.</param>
@@ -240,8 +241,12 @@ public sealed record TransferFailure(string Path, string Reason);
 /// <param name="PublicPaths">Replaces the list. An empty path makes everything public.</param>
 /// <param name="Limits">Replaces all limits.</param>
 /// <param name="Rules">Replaces the list.</param>
+/// <param name="StorePngAsJxl">
+/// PNGs are stored as JPEG XL without loss. That changes their hash, length and type. Who doesn't accept JPEG XL still
+/// gets a PNG with the same pixels, but not the same bytes. Turning it off leaves the files as they are.
+/// </param>
 public sealed record UpdateProject(string? Name = null, IReadOnlyList<string>? PublicPaths = null, ProjectLimits? Limits = null, VersionSettings? Versions = null,
-    IReadOnlyList<PathRule>? Rules = null);
+    IReadOnlyList<PathRule>? Rules = null, bool? StorePngAsJxl = null);
 
 /// <summary>
 /// All settings of a project but those with secrets: keys, connections, webhooks and the CDN. What is missing is
@@ -252,7 +257,8 @@ public sealed record UpdateProject(string? Name = null, IReadOnlyList<string>? P
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)] // A typing error must not turn something off.
 public sealed record ProjectConfig(
     string? Name = null, IReadOnlyList<string>? PublicPaths = null, VersionSettings? Versions = null, ProjectLimits? Limits = null, IReadOnlyList<PathRule>? Rules = null,
-    IReadOnlyDictionary<string, ImagePreset>? Presets = null, OriginSettings? Origin = null, ColdSettings? Cold = null, IReadOnlyDictionary<string, BackupSettings>? Backups = null);
+    IReadOnlyDictionary<string, ImagePreset>? Presets = null, OriginSettings? Origin = null, ColdSettings? Cold = null, IReadOnlyDictionary<string, BackupSettings>? Backups = null,
+    bool? StorePngAsJxl = null);
 
 /// <param name="Changes">The parts that are different now, or would be with dryRun, such as "presets".</param>
 public sealed record ConfigResult(IReadOnlyList<string> Changes, ProjectConfig Config);

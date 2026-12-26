@@ -38,7 +38,7 @@ internal static class Processor
         try
         {
             // What the bytes say counts, not what the upload was declared as.
-            return Detect(data) is { } format ? Process(job, data, format) : Failed("This is not an image of a supported type.");
+            return Detect(data) is { } format ? job.Format is ImageJob.PngPack or ImageJob.PngUnpack ? Lossless.Run(job, data, format) : Process(job, data, format) : Failed("This is not an image of a supported type.");
         }
         catch (MagickException e)
         {
@@ -47,14 +47,13 @@ internal static class Processor
         }
     }
 
-    private static (ImageJobResult, byte[]) Failed(string error) => (new ImageJobResult(error, "", 0, 0, 0, 0), []);
+    internal static (ImageJobResult, byte[]) Failed(string error) => (new ImageJobResult(error, "", 0, 0, 0, 0), []);
 
     private static (ImageJobResult, byte[]) Process(ImageJob job, byte[] data, MagickFormat format)
     {
         // From the header, before anything is unpacked: a small file can claim to be gigantic.
         var info = new MagickImageInfo(data, new MagickReadSettings { Format = format });
-        if ((long)info.Width * info.Height > job.MaxPixels || info.Width > MaxSide || info.Height > MaxSide)
-            return Failed($"The image has more than {job.MaxPixels / 1_000_000} million pixels or a side over {MaxSide}.");
+        if (IsTooLarge(info, job)) return Failed($"The image has more than {job.MaxPixels / 1_000_000} million pixels or a side over {MaxSide}.");
 
         if (job.Animated && job.Format != ImageJob.Info && format is MagickFormat.Gif or MagickFormat.WebP && Animate(job, data, format, info) is { } animated) return animated;
 
@@ -82,6 +81,9 @@ internal static class Processor
         Configure(image, target, job.Quality);
         return (new ImageJobResult(null, contentType, (int)image.Width, (int)image.Height, sourceWidth, sourceHeight), image.ToByteArray(target));
     }
+
+    internal static bool IsTooLarge(MagickImageInfo info, ImageJob job) =>
+        (long)info.Width * info.Height > job.MaxPixels || info.Width > MaxSide || info.Height > MaxSide;
 
     /// <summary>Null if it has only one image or is too large to keep all of them.</summary>
     private static (ImageJobResult, byte[])? Animate(ImageJob job, byte[] data, MagickFormat format, MagickImageInfo info)

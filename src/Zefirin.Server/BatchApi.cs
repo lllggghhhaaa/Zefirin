@@ -29,7 +29,7 @@ internal static class Rules
         if (For(project, path) is not { } rule) return null;
         if (rule.ContentTypes is { } types)
         {
-            var type = contentType.Split(';')[0].Trim();
+            var type = contentType == LosslessImages.ContentType ? "image/png" : contentType.Split(';')[0].Trim(); // For copies.
             if (!types.Any(t => t.EndsWith("/*", StringComparison.Ordinal) ? type.StartsWith(t[..^1], StringComparison.OrdinalIgnoreCase) : type.Equals(t, StringComparison.OrdinalIgnoreCase)))
                 return new(415, "type_not_allowed", $"Under '{rule.Prefix}' only these types are allowed: {string.Join(", ", types)}.");
         }

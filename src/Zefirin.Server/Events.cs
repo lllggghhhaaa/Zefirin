@@ -4,7 +4,7 @@ using Zefirin.Storage;
 namespace Zefirin.Server;
 
 /// <summary>Turns what happens on the server into events, purges and alerts.</summary>
-internal sealed class Events(Catalog catalog, StorageEngine storage, Outbox outbox, Transfers transfers, EarlyImages images, ColdStorage cold, ServerOptions options, ILogger<Events> logger) : BackgroundService
+internal sealed class Events(Catalog catalog, StorageEngine storage, Outbox outbox, Transfers transfers, EarlyImages images, LosslessImages lossless, ColdStorage cold, ServerOptions options, ILogger<Events> logger) : BackgroundService
 {
     private readonly Dictionary<string, string> _problems = [];
 
@@ -19,7 +19,7 @@ internal sealed class Events(Catalog catalog, StorageEngine storage, Outbox outb
     private void OnFile(Guid projectId, FileEntry file, FileEntry? previous)
     {
         if (catalog.Find(projectId) is not { } project) return;
-        if (!file.IsDeletion) images.Add(project, file);
+        if (!file.IsDeletion && !lossless.Add(project, file)) images.Add(project, file);
         if (project.Webhooks is { Count: > 0 } && !(file.IsDeletion && previous is null))
         {
             outbox.Publish(project, file.IsDeletion

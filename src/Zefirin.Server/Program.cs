@@ -62,6 +62,8 @@ builder.Services.AddSingleton<ImageService>();
 builder.Services.AddHostedService<ImageCacheCleaner>();
 builder.Services.AddSingleton<EarlyImages>();
 builder.Services.AddHostedService(services => services.GetRequiredService<EarlyImages>());
+builder.Services.AddSingleton<LosslessImages>();
+builder.Services.AddHostedService(services => services.GetRequiredService<LosslessImages>());
 builder.Services.AddSingleton<Origins>();
 builder.Services.AddSingleton<ColdStorage>();
 builder.Services.AddHostedService(services => services.GetRequiredService<ColdStorage>());

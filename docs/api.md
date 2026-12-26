@@ -62,7 +62,7 @@ Off by default. `PATCH ...` with `{"versions": {"keepDays": 30, "maxVersions": 1
 | Request | |
 |---|---|
 | `GET`, `POST /v1/projects` | List; create with `{"slug", "name"}` |
-| `GET`, `PATCH`, `DELETE ...` | Details; change `name`, `publicPaths`, `versions`, `limits` or `rules`; delete with all files |
+| `GET`, `PATCH`, `DELETE ...` | Details; change `name`, `publicPaths`, `versions`, `limits`, `rules` or `storePngAsJxl`; delete with all files |
 | `GET`, `POST .../keys`, `DELETE .../keys/{id}` | API keys |
 | `GET`, `POST .../signing-keys`, `DELETE .../signing-keys/{id}` | Signing keys. Deleting one ends every URL it signed. |
 | `GET`, `PUT .../config` | All settings as one document |
@@ -94,6 +94,17 @@ Define a size as a preset: `PUT .../presets/card` with `{"width": 300, "height":
 - If your CDN ignores `Vary: Accept`, add `?format=webp` (or `jxl`, `avif`, `basic`) to keep the formats apart.
 - `PUT .../images/{path}` with `{"x": 0.3, "y": 0.6}` sets the point that stays visible when the image is cropped, from the top left. A new image needs a new one.
 - `thumbHash` is a tiny blurred version to show while the image loads, see [ThumbHash](https://evanw.github.io/thumbhash/).
+
+### PNGs as JPEG XL
+
+`PATCH ...` with `{"storePngAsJxl": true}` stores PNGs as JPEG XL without loss, soon after the upload, and also those that are there already. Browsers that accept JPEG XL get the file as it is stored. Everyone else gets a PNG, which is made on the first request and kept in the image cache.
+
+- **Every pixel and the color profile stay the same, but not the file.** Its hash, length and `ETag` change, and its type becomes `image/jxl; original=png`. Texts in the PNG get lost. Leave it off if your app compares hashes or keeps the length.
+- A file stays a PNG if it would not get at least a tenth smaller, or if it is animated, has 16 bits per color or its own gamma.
+- `?format=png` or `jxl` asks for one of them. With `?download` it is always a PNG, to fit the file's name.
+- The PNG is not kept as an older version. Webhooks get a second `FileStored`, for the new content.
+- Exports and backups copy the JPEG XL, under the same name.
+- Turning it off leaves converted files as they are, and they can still be read as PNG.
 
 ## Connections
 

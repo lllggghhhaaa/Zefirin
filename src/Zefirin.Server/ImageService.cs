@@ -107,7 +107,8 @@ internal sealed class ImageService(ServerOptions options, StorageEngine storage,
         if (entry.Length > images.MaxFileBytes)
             return (new ImageJobResult($"Images over {images.MaxFileBytes / 1024 / 1024} MB are not processed.", "", 0, 0, 0, 0), []);
 
-        var content = await storage.OpenAsync(project.Id, entry.Path);
+        // By its version only if it is an older one: a file stored in another way has a new number.
+        var content = await storage.OpenAsync(project.Id, entry.Path, version: storage.Find(project.Id, entry.Path)?.Hash == entry.Hash ? null : entry.Version);
         await using var stream = content?.Stream;
         if (content is null || content.Entry.Hash != entry.Hash) throw new ImageWorkerException("The file was changed in the meantime. Try again.", busy: true);
         var data = content.Bytes;

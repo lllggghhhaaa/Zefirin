@@ -111,6 +111,8 @@ export interface ProjectConfig {
   origin?: { connection: string; prefix?: string; from?: string };
   cold?: { connection: string; afterDays?: number; prefix?: string; to?: string; minBytes?: number };
   backups?: Record<string, { connection: string; interval: 'Hourly' | 'Daily' | 'Weekly'; from?: string; to?: string; hour?: number; day?: string }>;
+  /** PNGs are stored as JPEG XL without loss, which changes their hash, length and type. */
+  storePngAsJxl?: boolean;
 }
 
 export class ZefirinError extends Error {

@@ -122,7 +122,7 @@ internal static class ManagementApi
             return TypedResults.Ok(info.Cold is null ? info : info with { Cold = info.Cold with { Problem = cold.Problem(found.Id) } });
         });
 
-        app.MapPatch("/v1/projects/{project}", IResult (HttpContext http, string project, UpdateProject request, Catalog catalog, StorageEngine storage, Outbox outbox) =>
+        app.MapPatch("/v1/projects/{project}", IResult (HttpContext http, string project, UpdateProject request, Catalog catalog, StorageEngine storage, Outbox outbox, LosslessImages lossless) =>
         {
             if (Access.Require(http, catalog, project, KeyScope.Admin, null, out var found) is { } error) return error;
             if (request.Name is not null && string.IsNullOrWhiteSpace(request.Name)) return Errors.Invalid("The name is empty.");
@@ -140,8 +140,10 @@ internal static class ManagementApi
                     PublicPaths = request.PublicPaths?.Distinct().Order(StringComparer.Ordinal).ToList() ?? p.PublicPaths,
                     Limits = request.Limits ?? p.Limits,
                     Rules = request.Rules is { Count: 0 } ? null : request.Rules?.OrderBy(r => r.Prefix, StringComparer.Ordinal).ToList() ?? p.Rules,
+                    StorePngAsJxl = request.StorePngAsJxl ?? p.StorePngAsJxl,
                 });
             if (!changedProject || catalog.Find(project) is not { } changed) return Errors.NotFound("There is no such project.");
+            if (changed.StorePngAsJxl && !found.StorePngAsJxl) lossless.RunSoon();
             // What is private now must not stay in the CDN.
             EventsApi.Purge(changed, [.. (found.PublicPaths ?? []).Where(p => !changed.IsPublic(p))], storage, outbox);
             return TypedResults.Ok(Info(changed, storage));
@@ -266,7 +268,7 @@ internal static class ManagementApi
         var stats = storage.Stats(project.Id);
         return new ProjectInfo(project.Id, project.Slug, project.Name, project.Created, stats.Files, stats.Bytes, stats.StoredBytes, stats.UploadBytes, project.Limits ?? new ProjectLimits(), project.PublicPaths ?? [], project.Presets ?? NoPresets,
             project.Versions, stats.Versions, stats.VersionBytes, project.Origin, project.Rules, project.Cold is null && stats.ColdFiles == 0 ? null : new ColdInfo(project.Cold, stats.ColdFiles, stats.ColdBytes),
-            stats.VersionStoredBytes, Info(stats.Saved));
+            stats.VersionStoredBytes, Info(stats.Saved), project.StorePngAsJxl);
     }
 
     private static SavingsInfo Info(Savings saved)

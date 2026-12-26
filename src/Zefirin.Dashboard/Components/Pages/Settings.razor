@@ -161,6 +161,11 @@
     </text>;
 
     private RenderFragment Images => @<text>
+        <Section Title="Original images" Framed="true">
+            <WaxSettingRow Value="@(_pngAsJxl ?? _project?.StorePngAsJxl == true)" ValueChanged="SetPngAsJxlAsync" Disabled="@(_project is null)" Title="Store PNGs as JPEG XL"
+                           Description="Takes less space, without loss. Browsers that can't show JPEG XL get a PNG with the same pixels." />
+        </Section>
+
         <Section Title="Image presets" Description="Sizes in which images can be requested. Browsers get JPEG XL, AVIF or WebP if they can show it.">
             <Action><WaxButton Class="shrink-0 whitespace-nowrap" Variant="WaxButtonVariant.Outlined" OnClick="() => EditPreset(null)">New preset</WaxButton></Action>
             <ChildContent>
@@ -528,6 +533,17 @@
         {
             Alerts.Error(e.Message);
         }
+    }
+
+    private bool? _pngAsJxl; // While it is changed. Without it, the switch would not go back after "Cancel".
+
+    private async Task SetPngAsJxlAsync(bool on)
+    {
+        _pngAsJxl = on;
+        if (!on || await ConfirmAsync("Store PNGs as JPEG XL?",
+                "This also converts the PNGs that are here. Every pixel stays the same, but the files don't: they get another size and hash. Turning it off later doesn't bring the old files back.", "Convert", danger: false))
+            await TryAsync(() => Api.UpdateProjectAsync(Slug, new UpdateProject(StorePngAsJxl: on)));
+        _pngAsJxl = null;
     }
 
     private async Task SaveLimitsAsync()

@@ -330,7 +330,7 @@ internal sealed partial class Transfers : IHostedService
 
         var project = _catalog.Find(transfer.Project) ?? throw new StoppedException("The project was deleted.");
         if (_storage.Find(project.Id, path) is { } existing
-            && (info.Existing == ExistingFiles.Skip || (info.Existing == ExistingFiles.Update && existing.Length == source.Length && existing.Modified >= source.Modified)))
+            && (info.Existing == ExistingFiles.Skip || (info.Existing == ExistingFiles.Update && (existing.Length == source.Length || LosslessImages.IsOne(existing)) && existing.Modified >= source.Modified)))
         {
             Skip(transfer);
             return;

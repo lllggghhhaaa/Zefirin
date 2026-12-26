@@ -179,14 +179,14 @@ internal static class ImagesApi
         });
     }
 
-    private static bool HasAlready(HttpRequest request, EntityTagHeaderValue tag)
+    internal static bool HasAlready(HttpRequest request, EntityTagHeaderValue tag)
     {
         // Other conditions come before this one, and are left to the result.
         if (request.Headers.IfNoneMatch.Count == 0 || request.Headers.IfMatch.Count > 0 || request.Headers.IfUnmodifiedSince.Count > 0) return false;
         return request.GetTypedHeaders().IfNoneMatch.Any(known => known.Compare(tag, useStrongComparison: false));
     }
 
-    private static async Task<IResult> TryAsync(HttpContext http, Func<Task<IResult>> action)
+    internal static async Task<IResult> TryAsync(HttpContext http, Func<Task<IResult>> action)
     {
         try
         {
@@ -203,7 +203,7 @@ internal static class ImagesApi
         }
     }
 
-    private static IResult Unprocessable(string message) => Errors.Create(422, "not_processable", message);
+    internal static IResult Unprocessable(string message) => Errors.Create(422, "not_processable", message);
 
     internal static string PathOf(Project project, FileEntry entry, string name, ImagePreset preset) =>
         $"/i/{project.Slug}/{ImageService.Version(project, entry, preset)}/{name}/{Validation.EscapePath(entry.Path)}";

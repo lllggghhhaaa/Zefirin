@@ -12,11 +12,12 @@
 
 ## Saving space
 
-Clients don't notice any of this: hashes, sizes and ranges are those of the original.
+Unless it says otherwise, clients don't notice any of this: hashes, sizes and ranges are those of the original.
 
 - **zstd** for files that get at least a tenth smaller. Images, video and archives are not tried. Clients that accept zstd get files of up to 1 MB as they are stored.
 - **Dictionaries** for small files, once a project has 500 of them and it saves at least 15%. Every drive has a copy in `dictionaries`; without it, these files can't be read.
 - **JPEG XL** for JPEGs of 16 KB to 16 MB if `JxlLibrary` is set, about a fifth smaller. This happens only after checking that it gives back exactly the same file.
+- **PNGs as JPEG XL** if the project wants it, often about half the size. Here clients do notice: the pixels stay the same, but not the file. See [the API](api.md#pngs-as-jpeg-xl).
 - **Differences** for older versions of up to 16 MB, if that at least halves them. If a version is damaged, older ones that need it can't be read either; with two copies it is repaired.
 - **Same content once** for large files within a project.
 

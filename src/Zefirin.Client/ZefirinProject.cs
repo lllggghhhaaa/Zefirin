@@ -166,7 +166,7 @@ public sealed class ZefirinProject(HttpClient http, string project, string key)
             }, cancellationToken);
             var headers = response.Content.Headers;
             return new FileDownload(
-                headers.ContentType?.ToString() ?? "application/octet-stream", headers.ContentRange?.Length ?? headers.ContentLength, preset is null ? response.Headers.ETag?.Tag.Trim('"') : null,
+                headers.ContentType?.ToString() ?? "application/octet-stream", headers.ContentRange?.Length ?? headers.ContentLength, preset is null ? response.Headers.ETag?.Tag.Trim('"').Split('-')[0] : null, // Without how it was sent, such as "-png".
                 await response.Content.ReadAsStreamAsync(cancellationToken));
         }
         catch (ZefirinException e) when (e.Status == HttpStatusCode.NotFound)

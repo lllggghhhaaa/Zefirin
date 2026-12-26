@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Globalization;
 using Zefirin.Contracts;
+using Zefirin.Imaging;
 using Zefirin.Storage;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Net.Http.Headers;
@@ -10,7 +11,7 @@ namespace Zefirin.Server;
 /// <summary>Uploading, downloading, listing and deleting files, with an API key or a signed URL.</summary>
 internal static class FilesApi
 {
-    private const string ZstdTag = "-zstd";
+    private const string ZstdTag = "-zstd", PngTag = "-png";
 
     // Types a browser can show without running anything in them. Everything else is downloaded.
     private static readonly HashSet<string> InlineTypes = new(StringComparer.OrdinalIgnoreCase)
@@ -113,8 +114,32 @@ internal static class FilesApi
         if (await storage.OpenAsync(project.Id, path, acceptZstd, http.RequestAborted, version, rent: true) is not { } content) return FileNotFound();
 
         var entry = content.Entry;
-        var end = entry.ContentType.IndexOf(';');
-        var mediaType = end < 0 ? entry.ContentType : entry.ContentType[..end].Trim();
+        var type = entry.ContentType;
+        (ImageJobResult Result, byte[] Data)? png = null;
+        if (LosslessImages.IsOne(entry))
+        {
+            type = "image/jxl";
+            if (!WantsJxl(http))
+            {
+                type = "image/png";
+                content.Release();
+                if (content.Stream is { } unused) await unused.DisposeAsync();
+                // Whoever knows the tag got it before, so it need not even be made again.
+                var known = ImagesApi.HasAlready(http.Request, new EntityTagHeaderValue($"\"{entry.Hash}{PngTag}\""));
+                if (!known)
+                {
+                    var failed = await ImagesApi.TryAsync(http, async () =>
+                    {
+                        png = await http.RequestServices.GetRequiredService<ImageService>().GetAsync(project, entry, null, ImageJob.PngUnpack, http.RequestAborted);
+                        return ImagesApi.Unprocessable(png.Value.Result.Error ?? "");
+                    });
+                    if (png is not { Result.Error: null }) return failed;
+                }
+            }
+        }
+
+        var end = type.IndexOf(';');
+        var mediaType = end < 0 ? type : type[..end].Trim();
         var inline = !http.Request.Query.ContainsKey("download")
             && (InlineTypes.Contains(mediaType) || mediaType.StartsWith("video/", StringComparison.OrdinalIgnoreCase)
                 || mediaType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase));
@@ -131,6 +156,18 @@ internal static class FilesApi
         http.Response.Headers.ContentSecurityPolicy = "default-src 'none'; sandbox";
         http.Response.Headers.CacheControl = cacheControl;
 
+        if (LosslessImages.IsOne(entry))
+        {
+            http.Response.Headers.Vary = "Accept";
+            if (type == "image/png")
+            {
+                var pngTag = new EntityTagHeaderValue($"\"{entry.Hash}{PngTag}\"");
+                if (png is { } made) return TypedResults.Bytes(made.Data, type, name, enableRangeProcessing: true, entry.Modified, pngTag);
+                http.Response.Headers.ETag = pngTag.ToString();
+                return TypedResults.StatusCode(StatusCodes.Status304NotModified);
+            }
+        }
+
         if (entry.IsCompressed) http.Response.Headers.Vary = "Accept-Encoding";
         if (content.IsZstd)
         {
@@ -142,8 +179,16 @@ internal static class FilesApi
         // Different bytes need a different tag, or a range could be joined to the wrong ones.
         var tag = new EntityTagHeaderValue($"\"{entry.Hash}{(content.IsZstd ? ZstdTag : "")}\"");
         return content.Stream is { } stream
-            ? TypedResults.Stream(new DownloadStream(stream, http.Response), entry.ContentType, name, entry.Modified, tag, enableRangeProcessing: true)
-            : new ReleasingResult(TypedResults.Bytes(content.Bytes, entry.ContentType, name, enableRangeProcessing: !content.IsZstd, entry.Modified, tag), content);
+            ? TypedResults.Stream(new DownloadStream(stream, http.Response), type, name, entry.Modified, tag, enableRangeProcessing: true)
+            : new ReleasingResult(TypedResults.Bytes(content.Bytes, type, name, enableRangeProcessing: !content.IsZstd, entry.Modified, tag), content);
+    }
+
+    /// <summary>For PNGs stored as JPEG XL. A file that gets saved keeps its name, so it has to be a PNG.</summary>
+    private static bool WantsJxl(HttpContext http)
+    {
+        if (http.Request.Query["format"] is [{ } format, ..]) return format.Equals("jxl", StringComparison.OrdinalIgnoreCase);
+        return !http.Request.Query.ContainsKey("download")
+            && http.Request.GetTypedHeaders().Accept.Any(a => a.Quality != 0 && a.MediaType.Equals("image/jxl", StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>Gives the memory of the content back once it is sent.</summary>
@@ -228,6 +273,7 @@ internal static class FilesApi
             if (tag.Length < 2 || tag[0] != '"' || tag[^1] != '"') return false;
             var value = tag.AsSpan(1, tag.Length - 2);
             if (value.EndsWith(ZstdTag)) value = value[..^ZstdTag.Length];
+            else if (value.EndsWith(PngTag)) value = value[..^PngTag.Length];
             // A well-formed tag of something else simply doesn't match.
             hashes.Add(BlobHash.TryParse(value, out var hash) ? hash : default);
         }
