@@ -84,6 +84,7 @@ public abstract class ApiTestBase : IAsyncLifetime
             ["Zefirin:Storage:CopyAgainAfter"] = "00:00:00",
             ["Zefirin:Storage:AbandonDrives:0"] = _abandoned,
             ["Zefirin:Images:Workers"] = "2",
+            ["Logging:LogLevel:Default"] = "Warning", // Otherwise every test shows a server starting and stopping.
         };
         if (External is not null) StartProgram(External, settings);
         else

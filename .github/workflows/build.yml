@@ -20,6 +20,9 @@ jobs:
         with: { dotnet-version: 11.0.x }
       - run: dotnet build
       - run: dotnet test tests/Zefirin.Tests --no-build --logger "console;verbosity=normal"
+        env: # On Windows, the usual folder is on a drive that is slow to flush. Others don't look at these.
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
 
   image:
     runs-on: ubuntu-latest
