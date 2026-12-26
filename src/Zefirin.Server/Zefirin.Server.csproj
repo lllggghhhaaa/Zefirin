@@ -1,0 +1,83 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <IsAotCompatible>true</IsAotCompatible>
+    <EnableRequestDelegateGenerator>true</EnableRequestDelegateGenerator>
+    <EnableConfigurationBindingGenerator>true</EnableConfigurationBindingGenerator>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <GarbageCollectionAdaptationMode>0</GarbageCollectionAdaptationMode>
+    <!--
+      Native AOT would use the thread pool of Windows. With it, .NET 11.0.1 now and then fails when a file is read many
+      times at once ("'preAllocated' is already in use"), or never answers. The pool of .NET doesn't.
+    -->
+    <UseWindowsThreadPool>false</UseWindowsThreadPool>
+    <!-- Those of the dashboard are in a folder of their own. -->
+    <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
+    <!-- The image worker is published by itself, below, to match the server. -->
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
+  </PropertyGroup>
+
+  <!--
+    A few heaps of a fixed size. By itself .NET keeps new objects in so little memory that it has to clean up dozens
+    of times per second under load. This takes about 60 MB more. With fewer processors there are fewer heaps.
+  -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="System.GC.HeapCount" Value="4" />
+    <RuntimeHostConfigurationOption Include="System.GC.NoAffinitize" Value="true" />
+    <RuntimeHostConfigurationOption Include="System.GC.Gen0MaxBudget" Value="16777216" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
+    <PackageReference Include="SSH.NET" Version="2026.0.1" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\LICENSE;..\..\THIRD-PARTY-NOTICES.txt" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+    <Content Update="appsettings.Development.json" CopyToPublishDirectory="Never" />
+  </ItemGroup>
+
+  <ItemGroup><InternalsVisibleTo Include="Zefirin.Tests" /></ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Zefirin.Contracts\Zefirin.Contracts.csproj" />
+    <ProjectReference Include="..\Zefirin.Imaging\Zefirin.Imaging.csproj" />
+    <ProjectReference Include="..\Zefirin.Storage\Zefirin.Storage.csproj" />
+  </ItemGroup>
+
+  <!-- The dashboard runs in the browser. Its files are in the folder "dashboard" beside the server; builds that are not published only have lists there of where they are. -->
+  <ItemGroup>
+    <ProjectReference Include="..\Zefirin.Dashboard\Zefirin.Dashboard.csproj" ReferenceOutputAssembly="false" Private="false" PrivateAssets="all" />
+  </ItemGroup>
+  <Target Name="CopyDashboard" AfterTargets="Build">
+    <ItemGroup>
+      <DashboardList Include="..\Zefirin.Dashboard\bin\$(Configuration)\$(TargetFramework)\Zefirin.Dashboard.staticwebassets.runtime.json" />
+    </ItemGroup>
+    <Copy SourceFiles="@(DashboardList)" DestinationFolder="$(OutDir)dashboard" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="PublishDashboard" AfterTargets="Publish">
+    <PropertyGroup>
+      <DashboardPublishDir>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)dashboard'))\</DashboardPublishDir>
+    </PropertyGroup>
+    <RemoveDir Directories="$(DashboardPublishDir);$(PublishDir)dashboard" />
+    <!-- For any platform, whichever the server is for. -->
+    <MSBuild Projects="..\Zefirin.Dashboard\Zefirin.Dashboard.csproj" Targets="Publish" Properties="PublishDir=$(DashboardPublishDir)" RemoveProperties="RuntimeIdentifier;SelfContained;PublishAot;PublishReadyToRun;PublishSingleFile" />
+    <ItemGroup>
+      <DashboardFile Include="$(DashboardPublishDir)wwwroot\**" />
+    </ItemGroup>
+    <Copy SourceFiles="@(DashboardFile)" DestinationFolder="$(PublishDir)dashboard\wwwroot\%(RecursiveDir)" />
+  </Target>
+
+  <!-- The image worker is a program of its own, in the folder "image-worker" beside the server. -->
+  <ItemGroup>
+    <ProjectReference Include="..\Zefirin.ImageWorker\Zefirin.ImageWorker.csproj" ReferenceOutputAssembly="false" Private="false" PrivateAssets="all" />
+  </ItemGroup>
+  <Target Name="CopyImageWorker" AfterTargets="Build">
+    <ItemGroup>
+      <ImageWorkerFile Include="..\Zefirin.ImageWorker\bin\$(Configuration)\$(TargetFramework)\**" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ImageWorkerFile)" DestinationFolder="$(OutDir)image-worker\%(RecursiveDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="PublishImageWorker" AfterTargets="Publish">
+    <MSBuild Projects="..\Zefirin.ImageWorker\Zefirin.ImageWorker.csproj" Targets="Publish" Properties="PublishDir=$([System.IO.Path]::GetFullPath('$(PublishDir)'))image-worker\;PublishAot=false;SelfContained=$(SelfContained)" />
+  </Target>
+</Project>

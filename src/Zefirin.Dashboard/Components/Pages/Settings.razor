@@ -1,0 +1,607 @@
+@page "/projects/{Slug}/settings"
+@inject ZefirinClient Api
+@inject NavigationManager Navigation
+@inject IWaxDialogService Dialogs
+@inject IWaxAlertService Alerts
+@inject IJSRuntime Js
+@using System.Globalization
+@using System.Text.Json
+@using Preset = KeyValuePair<string, Zefirin.Contracts.ImagePreset>
+
+<PageTitle>Settings - @Slug - Zefirin</PageTitle>
+<ProjectHeader Slug="@Slug" Project="_project" />
+<ErrorNote Error="@_error" OnRetry="LoadAsync" />
+
+<PageTabs Label="Settings" Tabs="@([("general", new("General", General, "settings")), ("files", new("Files", FileSettings, "file-check")), ("images", new("Images", Images, "image")), .. AdminTabs])" />
+
+<WaxDialog Open="_editingRule" Title="@(_oldRule is null ? "New rule" : "Edit rule")" ConfirmText="Save" Error="@_dialogError" CloseOnEscape="true"
+           OnConfirm="SaveRuleAsync" OnClosed="() => _editingRule = false">
+    <div class="space-y-4">
+        <WaxTextField Label="Paths starting with" @bind-Value="_rulePrefix" Placeholder="Everything" />
+        <WaxTextField Label="Allowed types" @bind-Value="_ruleTypes" Placeholder="All" Helper="e.g. image/*, application/pdf" />
+        <WaxTextField Label="Largest file in MB" @bind-Value="_ruleMegabytes" Placeholder="No limit of its own" />
+        <WaxSettingRow @bind-Value="_ruleOnce" Title="Write once" Description="Files can't be replaced or deleted, except with an admin key." />
+    </div>
+</WaxDialog>
+
+<WaxDialog Open="_editing" Title="@(_presetExists ? $"Edit {_presetName}" : "New image preset")" ConfirmText="Save" Error="@_dialogError" CloseOnEscape="true"
+           ConfirmDisabled="@(string.IsNullOrWhiteSpace(_presetName))" OnConfirm="SavePresetAsync" OnClosed="() => _editing = false">
+    <div class="space-y-4">
+        @if (!_presetExists)
+        {
+            <WaxTextField Label="Name" @bind-Value="_presetName" Helper="Part of the address, e.g. thumbnail" />
+        }
+        <WaxTextField Label="For paths starting with" @bind-Value="_prefix" Placeholder="All images" Helper="e.g. avatars/" />
+        <div class="grid grid-cols-2 gap-4">
+            <WaxTextField Label="Width in pixels" @bind-Value="_width" Placeholder="Any" />
+            <WaxTextField Label="Height in pixels" @bind-Value="_height" Placeholder="Any" />
+        </div>
+        <fieldset class="m-0 border-0 p-0">
+            <legend class="mb-3 p-0 text-sm font-medium">Fit</legend>
+            <WaxRadio @bind-Value="_fit" Options="Fits" aria-label="Fit" />
+        </fieldset>
+        @if (_fit == nameof(ImageFit.Cover))
+        {
+            <WaxSelect TValue="string" Label="Keep" @bind-Value="_position" Options="Positions" />
+        }
+        <WaxTextField Label="Quality" @bind-Value="_quality" Placeholder="Default" Helper="1 to 100" />
+        <fieldset class="m-0 border-0 p-0">
+            <legend class="mb-2 p-0 text-sm font-medium">Formats</legend>
+            <div class="flex flex-wrap gap-2">
+                <WaxChip @bind-Value="_jxl">JPEG XL</WaxChip>
+                <WaxChip @bind-Value="_avif">AVIF</WaxChip>
+                <WaxChip @bind-Value="_webp">WebP</WaxChip>
+            </div>
+            <p class="m-0 mt-2 text-xs text-muted-foreground">Browsers that can't show any of them get JPEG or PNG.</p>
+        </fieldset>
+        <div>
+            <WaxSettingRow @bind-Value="_animated" Title="Keep animations" />
+            <WaxSettingRow @bind-Value="_early" Title="Process early" Description="New images are processed right after the upload, not when somebody asks for them." />
+        </div>
+    </div>
+</WaxDialog>
+
+<WaxDialog Open="_editingConfig" Title="Settings as JSON" ConfirmText="Review changes" Error="@_dialogError" CloseOnEscape="true"
+           ConfirmDisabled="@string.IsNullOrWhiteSpace(_config)" OnConfirm="SaveConfigAsync" OnClosed="() => _editingConfig = false">
+    <div class="config space-y-3">
+        <p class="m-0 text-sm text-muted-foreground">What you remove is turned off.</p>
+        <WaxTextArea Label="Settings" @bind-Value="_config" Rows="16" />
+        <WaxButton Size="WaxButtonSize.Small" Variant="WaxButtonVariant.Outlined" OnClick="CopyConfigAsync">Copy</WaxButton>
+    </div>
+</WaxDialog>
+
+@code {
+    private IEnumerable<(string, WaxTabItem)> AdminTabs => _admin ? [("limits", new("Limits", Limits, "gauge"))] : [];
+
+    private RenderFragment General => @<text>
+        <Section Title="Name" Description="@($"Shown in this dashboard. The slug {Slug} stays the same.")" Framed="true">
+            <div class="flex flex-wrap items-center gap-3">
+                <div class="min-w-64 flex-1"><WaxTextField Label="Name" @bind-Value="_name" /></div>
+                <WaxButton Variant="WaxButtonVariant.Outlined" Disabled="@(_project is null || string.IsNullOrWhiteSpace(_name))" OnClick="RenameAsync">Save</WaxButton>
+            </div>
+        </Section>
+
+        <Section Title="Trash and versions" Description="Deleted and replaced files can be restored for this long. If the project has a storage limit, the oldest go early when space runs out." Framed="true">
+            <div class="grid gap-4 sm:grid-cols-2">
+                <WaxTextField Label="Keep for days" @bind-Value="_keepDays" Placeholder="Not kept" Helper="Empty turns it off" />
+                <WaxTextField Label="Older versions per file" @bind-Value="_maxVersions" Placeholder="No limit" />
+            </div>
+            <WaxButton Class="mt-4" Variant="WaxButtonVariant.Outlined" Disabled="@(_project is null)" OnClick="SaveVersionsAsync">Save</WaxButton>
+        </Section>
+
+        <Section Title="Settings as JSON" Description="Keep them with your code, or copy them to another project. Keys, connections, webhooks and the CDN are not in there, because they have secrets.">
+            <Action><WaxButton Variant="WaxButtonVariant.Outlined" Disabled="@(_project is null)" OnClick="OpenConfigAsync"><Icon><LucideIcon Name="braces" Size="16" /></Icon><ChildContent>Edit as JSON</ChildContent></WaxButton></Action>
+        </Section>
+
+        @if (_admin)
+        {
+            <section class="mt-10 flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-destructive/40 p-5">
+                <div>
+                    <h2 class="m-0 text-base font-semibold">Delete this project</h2>
+                    <p class="m-0 text-sm text-muted-foreground">Deletes all of its files and keys for good.</p>
+                </div>
+                <WaxButton Variant="WaxButtonVariant.DangerOutline" OnClick="DeleteProjectAsync">Delete project</WaxButton>
+            </section>
+        }
+    </text>;
+
+    private RenderFragment FileSettings => @<text>
+        <Section Title="Public files" Description="Anyone can read files whose path starts with one of these, at an address that browsers and CDNs can cache forever." Framed="true">
+            @if (_project?.PublicPaths is { Count: > 0 } paths)
+            {
+                <ul class="m-0 mb-4 list-none space-y-2 p-0">
+                    @foreach (var path in paths)
+                    {
+                        <li class="flex items-center gap-3">
+                            <LucideIcon Name="globe" Size="15" ClassName="shrink-0 text-primary" />
+                            <span class="min-w-0 flex-1 break-all font-mono text-sm">@(path.Length == 0 ? "Everything in this project" : path)</span>
+                            <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Make {(path.Length == 0 ? "everything" : path)} private")" OnClick="() => SetPublicAsync([.. paths.Where(p => p != path)])"><LucideIcon Name="trash" Size="15" /></WaxIconButton>
+                        </li>
+                    }
+                </ul>
+            }
+            <div class="flex flex-wrap items-center gap-3">
+                <div class="min-w-64 flex-1"><WaxTextField Label="Paths starting with" @bind-Value="_publicPath" Placeholder="Everything" Helper="e.g. images/" /></div>
+                <WaxButton Variant="WaxButtonVariant.Outlined" Disabled="@(_project is null || _project.PublicPaths.Contains(_publicPath.Trim()))" OnClick="AddPublicAsync">Make public</WaxButton>
+            </div>
+        </Section>
+
+        <Section Title="Upload rules" Description="What may be stored under a path. If several fit, the longest path counts.">
+            <Action><WaxButton Class="shrink-0 whitespace-nowrap" Variant="WaxButtonVariant.Outlined" Disabled="@(_project is null)" OnClick="() => EditRule(null)">New rule</WaxButton></Action>
+            <ChildContent>
+                <WaxDataTable Items="@(_project?.Rules ?? [])" Label="Upload rules" RowKey="r => r.Prefix" MinWidth="36rem" MaxHeight="none">
+                    <ChildContent>
+                        <WaxDataColumn TItem="PathRule" Title="Paths starting with" Value="@(r => r.Prefix.Length == 0 ? "Everything" : r.Prefix)" />
+                        <WaxDataColumn TItem="PathRule" Title="Rule" Value="r => RuleText(r)" />
+                        <WaxDataColumn TItem="PathRule" Title="Actions" Align="WaxColumnAlign.Center" Width="7rem" Context="rule">
+                            <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Edit the rule for {rule.Prefix}")" OnClick="() => EditRule(rule)"><LucideIcon Name="pencil" Size="15" /></WaxIconButton>
+                            <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Delete the rule for {rule.Prefix}")" OnClick="() => DeleteRuleAsync(rule)"><LucideIcon Name="trash" Size="15" /></WaxIconButton>
+                        </WaxDataColumn>
+                    </ChildContent>
+                    <EmptyContent><Empty Headline="No rules" Detail="Any file can be stored." /></EmptyContent>
+                </WaxDataTable>
+            </ChildContent>
+        </Section>
+
+        @if (_uploads.Count > 0)
+        {
+            <Section Title="Unfinished uploads">
+                <WaxDataTable Items="_uploads" Label="Unfinished uploads" RowKey="u => u.Id" MinWidth="36rem" MaxHeight="none">
+                    <ChildContent>
+                        <WaxDataColumn TItem="UploadInfo" Title="Path" Value="u => u.Path" />
+                        <WaxDataColumn TItem="UploadInfo" Title="Received" Value="u => Format.Bytes(u.Parts.Sum(p => p.Length))" Align="WaxColumnAlign.End" Width="8rem" />
+                        <WaxDataColumn TItem="UploadInfo" Title="@($"Removed on ({Format.Zone})")" Value="u => Format.Date(u.Expires)" Numeric="true" Width="12.5rem" />
+                        <WaxDataColumn TItem="UploadInfo" Title="Actions" Align="WaxColumnAlign.Center" Width="6rem" Context="upload">
+                            <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Cancel {upload.Path}")" OnClick="() => CancelUploadAsync(upload)"><LucideIcon Name="trash" Size="15" /></WaxIconButton>
+                        </WaxDataColumn>
+                    </ChildContent>
+                </WaxDataTable>
+            </Section>
+        }
+    </text>;
+
+    private RenderFragment Images => @<text>
+        <Section Title="Image presets" Description="Sizes in which images can be requested. Browsers get JPEG XL, AVIF or WebP if they can show it.">
+            <Action><WaxButton Class="shrink-0 whitespace-nowrap" Variant="WaxButtonVariant.Outlined" OnClick="() => EditPreset(null)">New preset</WaxButton></Action>
+            <ChildContent>
+                <WaxDataTable Items="_presets" Label="Image presets" RowKey="p => p.Key" Loading="@(_presets is null && _error is null)" MinWidth="50rem" MaxHeight="none">
+                    <ChildContent>
+                        <WaxDataColumn TItem="Preset" Title="Name" Value="p => p.Key" Width="10rem" />
+                        <WaxDataColumn TItem="Preset" Title="Size" Value="p => SizeText(p.Value)" />
+                        <WaxDataColumn TItem="Preset" Title="For" Value="@(p => p.Value.Prefix ?? "All images")" Width="9rem" />
+                        <WaxDataColumn TItem="Preset" Title="Quality" Value="@(p => p.Value.Quality?.ToString() ?? "Default")" Align="WaxColumnAlign.End" Width="7rem" />
+                        <WaxDataColumn TItem="Preset" Title="Actions" Align="WaxColumnAlign.Center" Width="7rem" Context="preset">
+                            <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Edit {preset.Key}")" OnClick="() => EditPreset(preset)"><LucideIcon Name="pencil" Size="15" /></WaxIconButton>
+                            <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Delete {preset.Key}")" OnClick="() => DeletePresetAsync(preset.Key)"><LucideIcon Name="trash" Size="15" /></WaxIconButton>
+                        </WaxDataColumn>
+                    </ChildContent>
+                    <EmptyContent><Empty Headline="No presets" Detail="Images are only available as uploaded." /></EmptyContent>
+                </WaxDataTable>
+                @if (_presets is not null && Templates.Where(t => _presets.All(p => p.Key != t.Key)).ToList() is { Count: > 0 } templates)
+                {
+                    <div class="mt-4 flex flex-wrap items-center gap-2" role="group" aria-label="Preset templates">
+                        <span class="text-sm text-muted-foreground">Start from a template:</span>
+                        @foreach (var template in templates)
+                        {
+                            <WaxTooltip @key="template.Key" Text="@SizeText(template.Value)"><WaxButton Size="WaxButtonSize.Small" Variant="WaxButtonVariant.Tonal" OnClick="() => EditPreset(template, exists: false)">@template.Key</WaxButton></WaxTooltip>
+                        }
+                    </div>
+                }
+            </ChildContent>
+        </Section>
+    </text>;
+
+    private RenderFragment Limits => @<text>
+        <Section Title="Limits" Description="Empty means no limit. Only the server's admin key can change these." Framed="true">
+            <div class="grid gap-4 sm:grid-cols-2">
+                <WaxTextField Label="Storage in GB" @bind-Value="_maxGigabytes" Placeholder="No limit" Helper="Before compression" />
+                <WaxTextField Label="Files" @bind-Value="_maxFiles" Placeholder="No limit" />
+                <WaxTextField Label="Downloads per month in GB" @bind-Value="_monthlyGigabytes" Placeholder="No limit" />
+                <WaxTextField Label="Requests per minute" @bind-Value="_requests" Placeholder="No limit" />
+            </div>
+            <WaxButton Class="mt-4" Variant="WaxButtonVariant.Outlined" Disabled="@(_project is null)" OnClick="SaveLimitsAsync">Save limits</WaxButton>
+        </Section>
+    </text>;
+
+    private static readonly List<WaxRadio.RadioOption> Fits =
+    [
+        new("Inside", nameof(ImageFit.Inside), "The whole image, as large as it fits"),
+        new("Cover", nameof(ImageFit.Cover), "Exactly this size, cropping what sticks out"),
+    ];
+
+    private static readonly WaxSelectOptionItem[] Positions = [.. Enum.GetNames<ImagePosition>().Select(p => new WaxSelectOptionItem(p, p))];
+
+    // Only fill in the dialog, so what is saved is a preset like any other.
+    private static readonly Preset[] Templates =
+    [
+        new("avatar-small", new ImagePreset(64, 64, ImageFit.Cover, Early: true, Prefix: "avatars/")),
+        new("avatar", new ImagePreset(256, 256, ImageFit.Cover, Early: true, Prefix: "avatars/")),
+        new("thumbnail", new ImagePreset(400, 400, Early: true)),
+        new("card", new ImagePreset(640, 360, ImageFit.Cover)),
+        new("large", new ImagePreset(1600)),
+    ];
+
+    private ProjectInfo? _project;
+    private List<Preset>? _presets;
+    private ImagePreset _original = new();
+    private bool _editing;
+    private bool _presetExists;
+    private string _presetName = "";
+    private string _prefix = "";
+    private string _width = "";
+    private string _height = "";
+    private string _quality = "";
+    private bool _jxl;
+    private bool _avif;
+    private bool _webp;
+    private bool _animated;
+    private bool _early;
+    private string _fit = nameof(ImageFit.Inside);
+    private string _position = nameof(ImagePosition.Center);
+    private IReadOnlyList<UploadInfo> _uploads = [];
+    private string _publicPath = "";
+    private string _maxGigabytes = "";
+    private string _maxFiles = "";
+    private string _monthlyGigabytes = "";
+    private string _requests = "";
+    private string? _error;
+    private string? _dialogError;
+    private bool _admin;
+    private string _name = "";
+    private string _keepDays = "";
+    private string _maxVersions = "";
+
+    [Parameter] public string Slug { get; set; } = "";
+
+    [CascadingParameter] private Task<AuthenticationState> Authentication { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _admin = (await Authentication).User.HasClaim(c => c.Type == ZefirinClient.AdminClaim);
+        await LoadAsync();
+        _name = _project?.Name ?? "";
+        ShowLimits();
+        ShowVersions();
+    }
+
+    private Task RenameAsync() => TryAsync(async () =>
+    {
+        await Api.UpdateProjectAsync(Slug, new UpdateProject(Name: _name.Trim()));
+        Alerts.Success("Saved.");
+    });
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            _project = await Api.ProjectAsync(Slug);
+            _presets = [.. _project.Presets.OrderBy(p => p.Key, StringComparer.Ordinal)];
+            _uploads = await Api.UploadsAsync(Slug);
+            _error = null;
+        }
+        catch (ZefirinException e)
+        {
+            _error = e.Message;
+        }
+    }
+
+    private async Task AddPublicAsync()
+    {
+        var path = _publicPath.Trim();
+        if (!await ConfirmAsync("Make these files public?", path.Length == 0 ? "Anyone will be able to read every file of this project." : $"Anyone will be able to read files whose path starts with {path}.", "Make public", danger: path.Length == 0)) return;
+        await SetPublicAsync([.. _project?.PublicPaths ?? [], path]);
+        _publicPath = "";
+    }
+
+    private Task SetPublicAsync(List<string> paths) => TryAsync(() => Api.UpdateProjectAsync(Slug, new UpdateProject(PublicPaths: paths)));
+
+    private bool _editingRule;
+    private PathRule? _oldRule;
+    private string _rulePrefix = "";
+    private string _ruleTypes = "";
+    private string _ruleMegabytes = "";
+    private bool _ruleOnce;
+
+    private static string RuleText(PathRule rule)
+    {
+        var parts = new List<string>();
+        if (rule.ContentTypes is { Count: > 0 } types) parts.Add($"only {string.Join(", ", types)}");
+        if (rule.MaxFileBytes is { } max) parts.Add($"up to {Format.Bytes(max)}");
+        if (rule.WriteOnce) parts.Add("no changes");
+        return parts.Count == 0 ? "Everything allowed" : string.Join("; ", parts);
+    }
+
+    private void EditRule(PathRule? rule)
+    {
+        (_editingRule, _dialogError, _oldRule) = (true, null, rule);
+        (_rulePrefix, _ruleTypes, _ruleOnce) = (rule?.Prefix ?? "", string.Join(", ", rule?.ContentTypes ?? []), rule?.WriteOnce ?? false);
+        _ruleMegabytes = rule?.MaxFileBytes is { } bytes ? (bytes / 1048576.0).ToString("0.######", CultureInfo.InvariantCulture) : "";
+    }
+
+    private async Task SaveRuleAsync()
+    {
+        double megabytes = 0;
+        if (!string.IsNullOrWhiteSpace(_ruleMegabytes) && (!double.TryParse(_ruleMegabytes, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out megabytes) || megabytes is <= 0 or > 1e9))
+        {
+            _dialogError = "The size must be a number such as 5 or 0.5, or empty.";
+            return;
+        }
+
+        var types = _ruleTypes.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var rule = new PathRule(_rulePrefix.Trim(), megabytes > 0 ? (long)(megabytes * 1048576) : null, types.Length > 0 ? types : null, _ruleOnce);
+        try
+        {
+            await Api.UpdateProjectAsync(Slug, new UpdateProject(Rules: [.. (_project?.Rules ?? []).Where(r => r.Prefix != _oldRule?.Prefix), rule]));
+            _editingRule = false;
+        }
+        catch (ZefirinException e)
+        {
+            _dialogError = e.Message;
+            return;
+        }
+
+        await LoadAsync();
+    }
+
+    private async Task DeleteRuleAsync(PathRule rule)
+    {
+        if (await ConfirmAsync("Delete this rule?", rule.WriteOnce ? "Files it protected can be replaced and deleted then." : "Files it kept out can be stored then."))
+            await TryAsync(() => Api.UpdateProjectAsync(Slug, new UpdateProject(Rules: [.. (_project?.Rules ?? []).Where(r => r.Prefix != rule.Prefix)])));
+    }
+
+    private static string SizeText(ImagePreset preset) => preset switch
+    {
+        { Width: null, Height: null } => "Original size",
+        { Fit: ImageFit.Cover } => $"{preset.Width} × {preset.Height}, cropped ({preset.Position.ToString().ToLowerInvariant()})",
+        { Height: null } => $"Up to {preset.Width} wide",
+        { Width: null } => $"Up to {preset.Height} high",
+        _ => $"Up to {preset.Width} × {preset.Height}",
+    };
+
+    /// <param name="exists">False to start a new one from it.</param>
+    private void EditPreset(Preset? preset, bool exists = true)
+    {
+        _original = preset?.Value ?? new ImagePreset();
+        (_editing, _dialogError, _presetExists, _presetName) = (true, null, preset is not null && exists, preset?.Key ?? "");
+        _prefix = _original.Prefix ?? "";
+        (_width, _height, _quality) = ($"{_original.Width}", $"{_original.Height}", $"{_original.Quality}");
+        (_animated, _early) = (_original.Animated, _original.Early);
+        bool Has(ImageFormat format) => _original.Formats?.Contains(format) != false;
+        (_jxl, _avif, _webp) = (Has(ImageFormat.Jxl), Has(ImageFormat.Avif), Has(ImageFormat.WebP));
+        (_fit, _position) = (_original.Fit.ToString(), _original.Position.ToString());
+    }
+
+    private async Task SavePresetAsync()
+    {
+        if (!TryNumber(_width, out var width) || !TryNumber(_height, out var height) || !TryNumber(_quality, out var quality))
+        {
+            _dialogError = "Width, height and quality must be whole numbers, or empty.";
+            return;
+        }
+
+        try
+        {
+            await Api.SetPresetAsync(Slug, _presetName.Trim(), _original with
+            {
+                Width = width, Height = height, Quality = quality, Fit = Enum.Parse<ImageFit>(_fit), Position = Enum.Parse<ImagePosition>(_position),
+                Animated = _animated, Early = _early, Formats = ChosenFormats(),
+                Prefix = string.IsNullOrWhiteSpace(_prefix) ? null : _prefix.Trim(),
+            });
+            _editing = false;
+        }
+        catch (ZefirinException e)
+        {
+            _dialogError = e.Message;
+            return;
+        }
+
+        await LoadAsync();
+    }
+
+    // Keeps the order that was set through the API; it says which one is preferred.
+    private IReadOnlyList<ImageFormat>? ChosenFormats()
+    {
+        if (_jxl && _avif && _webp && _original.Formats is null) return null;
+        bool Chosen(ImageFormat format) => format switch { ImageFormat.Jxl => _jxl, ImageFormat.Avif => _avif, _ => _webp };
+        var before = _original.Formats ?? [];
+        return [.. before.Where(Chosen), .. Enum.GetValues<ImageFormat>().Where(f => Chosen(f) && !before.Contains(f))];
+    }
+
+    private static bool TryNumber(string text, out int? number)
+    {
+        number = int.TryParse(text, out var value) ? value : null;
+        return number is not null || string.IsNullOrWhiteSpace(text);
+    }
+
+    private async Task DeletePresetAsync(string name)
+    {
+        if (await ConfirmAsync("Delete this preset?", $"Addresses of images in the size \"{name}\" stop working."))
+            await TryAsync(() => Api.DeletePresetAsync(Slug, name));
+    }
+
+    private static readonly ZefirinJson Indented = new(new JsonSerializerOptions(ZefirinJson.Default.Options) { WriteIndented = true });
+    private bool _editingConfig;
+    private string _config = "";
+
+    private async Task OpenConfigAsync()
+    {
+        try
+        {
+            _config = JsonSerializer.Serialize(await Api.ConfigAsync(Slug), Indented.ProjectConfig);
+            (_editingConfig, _dialogError) = (true, null);
+        }
+        catch (ZefirinException e)
+        {
+            Alerts.Error(e.Message);
+        }
+    }
+
+    private async Task SaveConfigAsync()
+    {
+        try
+        {
+            var changes = (await Api.SetConfigAsync(Slug, _config, dryRun: true)).Changes;
+            if (changes.Count == 0)
+            {
+                _dialogError = "Nothing is different from the current settings.";
+                return;
+            }
+
+            // Names as they are in the text that was just edited.
+            var trash = changes.Contains("versions") && _project?.OldVersions > 0 ? " If fewer old versions are kept than now, the others are removed for good." : "";
+            if (!await ConfirmAsync("Apply these settings?", $"This changes: {string.Join(", ", changes)}.{trash}", "Apply", danger: trash.Length > 0)) return;
+            await Api.SetConfigAsync(Slug, _config, dryRun: false);
+            _editingConfig = false;
+            Alerts.Success("Settings applied.");
+        }
+        catch (ZefirinException e)
+        {
+            _dialogError = e.Message;
+            return;
+        }
+
+        await LoadAsync();
+        _name = _project?.Name ?? "";
+        ShowLimits();
+        ShowVersions();
+    }
+
+    private async Task CopyConfigAsync()
+    {
+        try
+        {
+            await Js.InvokeVoidAsync("navigator.clipboard.writeText", _config);
+            Alerts.Success("Copied.");
+        }
+        catch (JSException)
+        {
+            Alerts.Error("The browser doesn't allow copying. Select the text instead.");
+        }
+    }
+
+    private const double Gigabyte = 1024 * 1024 * 1024;
+
+    private static string GigabytesText(long? bytes) => bytes is { } n ? (n / Gigabyte).ToString("0.######", CultureInfo.InvariantCulture) : "";
+
+    private static bool TryGigabytes(string text, out long? bytes)
+    {
+        bytes = null;
+        if (string.IsNullOrWhiteSpace(text)) return true;
+        const NumberStyles style = NumberStyles.AllowDecimalPoint | NumberStyles.AllowLeadingWhite | NumberStyles.AllowTrailingWhite;
+        if (!double.TryParse(text, style, CultureInfo.InvariantCulture, out var gigabytes) || gigabytes > 1e9) return false;
+        bytes = (long)(gigabytes * Gigabyte);
+        return true;
+    }
+
+    // Not on every reload, or it would undo what is being typed.
+    private void ShowLimits()
+    {
+        if (_project?.Limits is not { } limits) return;
+        (_maxGigabytes, _monthlyGigabytes) = (GigabytesText(limits.MaxBytes), GigabytesText(limits.MaxMonthlyBytes));
+        (_maxFiles, _requests) = ($"{limits.MaxFiles}", $"{limits.RequestsPerMinute}");
+    }
+
+    private void ShowVersions() => (_keepDays, _maxVersions) = ($"{_project?.Versions?.KeepDays}", $"{_project?.Versions?.MaxVersions}");
+
+    private async Task SaveVersionsAsync()
+    {
+        if (!TryNumber(_keepDays, out var days) || !TryNumber(_maxVersions, out var max) || max == 0 || days > 36500)
+        {
+            Alerts.Error("Days and versions must be whole numbers, or empty.");
+            return;
+        }
+
+        // Keeping less removes what is kept beyond it.
+        var before = _project?.Versions;
+        var less = before is not null && ((days ?? 0) < before.KeepDays || (max ?? int.MaxValue) < (before.MaxVersions ?? int.MaxValue));
+        if (less && _project?.OldVersions > 0 && !await ConfirmAsync("Keep less?",
+                (days ?? 0) == 0 ? "The trash and all older versions will be removed. This can't be undone." : "Deleted files and older versions beyond the new settings will be removed. This can't be undone.",
+                "Save and remove")) return;
+
+        try
+        {
+            _project = await Api.UpdateProjectAsync(Slug, new UpdateProject(Versions: new VersionSettings((int)(days ?? 0), (int?)max)));
+            ShowVersions();
+            Alerts.Success("Saved.");
+        }
+        catch (ZefirinException e)
+        {
+            Alerts.Error(e.Message);
+        }
+    }
+
+    private async Task SaveLimitsAsync()
+    {
+        if (!TryGigabytes(_maxGigabytes, out var stored) || !TryGigabytes(_monthlyGigabytes, out var monthly))
+        {
+            Alerts.Error("Storage and downloads must be numbers such as 10 or 0.5, or empty.");
+            return;
+        }
+
+        if (!TryNumber(_maxFiles, out var files) || !TryNumber(_requests, out var requests))
+        {
+            Alerts.Error("Files and requests must be whole numbers, or empty.");
+            return;
+        }
+
+        try
+        {
+            _project = await Api.UpdateProjectAsync(Slug, new UpdateProject(Limits: new ProjectLimits(
+                stored, files, requests, monthly)));
+            ShowLimits();
+            Alerts.Success("Limits saved.");
+        }
+        catch (ZefirinException e)
+        {
+            Alerts.Error(e.Message);
+        }
+    }
+
+    private async Task CancelUploadAsync(UploadInfo upload)
+    {
+        if (await ConfirmAsync("Cancel this upload?", $"The parts of {upload.Path} that have arrived will be deleted.", "Cancel upload"))
+            await TryAsync(() => Api.CancelUploadAsync(Slug, upload.Id));
+    }
+
+    private async Task DeleteProjectAsync()
+    {
+        var typed = await Dialogs.PromptAsync(new WaxPromptRequest
+        {
+            Title = "Delete this project?",
+            Description = $"All of its files and keys will be deleted, also its files in cold storage. This can't be undone. Type {Slug} to confirm.",
+            Label = "Project slug",
+            ConfirmText = "Delete project",
+            Danger = true,
+            Autocomplete = "off",
+            Validator = value => value == Slug ? null : "This is not the project's slug.",
+        });
+        if (typed != Slug) return;
+
+        try
+        {
+            await Api.DeleteProjectAsync(Slug);
+            Navigation.NavigateTo("projects");
+        }
+        catch (ZefirinException e)
+        {
+            Alerts.Error(e.Message);
+        }
+    }
+
+    private Task<bool> ConfirmAsync(string title, string description, string confirm = "Delete", bool danger = true) =>
+        Dialogs.ConfirmAsync(new WaxConfirmRequest { Title = title, Description = description, ConfirmText = confirm, Danger = danger });
+
+    private async Task TryAsync(Func<Task> action)
+    {
+        try
+        {
+            await action();
+        }
+        catch (ZefirinException e)
+        {
+            Alerts.Error(e.Message);
+        }
+
+        await LoadAsync();
+    }
+}

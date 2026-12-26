@@ -1,0 +1,115 @@
+@inherits LayoutComponentBase
+@implements IDisposable
+@inject NavigationManager Navigation
+@inject KeySession Session
+@inject ZefirinClient Api
+@inject Preferences Preferences
+
+<header class="lg:hidden fixed top-0 inset-x-0 z-30 h-14 flex items-center gap-3 px-4 border-b border-border bg-card/90 backdrop-blur-xs">
+    <WaxIconButton Title="Open navigation" aria-expanded="@(_open ? "true" : "false")" OnClick="() => _open = true"><LucideIcon Name="menu" Size="20" /></WaxIconButton>
+    <span class="font-display font-semibold">Zefirin</span>
+</header>
+
+@if (_open)
+{
+    <div class="lg:hidden fixed inset-0 z-[35] bg-black/40" aria-hidden="true" @onclick="() => _open = false"></div>
+}
+
+<Sidebar Open="_open" Admin="_admin" Projects="_shown" ProjectsLabel="@_label" OnSignOut="SignOutAsync">
+    <Preferences><PreferencesButton /></Preferences>
+</Sidebar>
+
+<main class="min-h-screen pt-14 lg:pl-64 lg:pt-0">
+    @* A new page for each project: one that stayed would go on showing, and saving, the settings of the last one. *@
+    <div @key="OpenProject" class="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6">
+        @Body
+    </div>
+</main>
+
+<WaxDialogOutlet />
+<WaxAlertOutlet />
+<WaxMenuOutlet />
+
+@code {
+    private bool _open;
+    private bool _admin;
+    private string _label = "Projects";
+    private IReadOnlyList<(string Slug, string Name)> _shown = [];
+    private IReadOnlyList<ProjectInfo> _projects = [];
+
+    [CascadingParameter] private Task<AuthenticationState> Authentication { get; set; } = null!;
+
+    /// <summary>The open page without what follows a question mark.</summary>
+    private string Address => Navigation.ToBaseRelativePath(Navigation.Uri).Split('?', '#')[0].TrimEnd('/');
+
+    /// <summary>The slug in the address of a project's page.</summary>
+    private string? OpenProject => ProjectPage.At(Address)?.Project;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Navigation.LocationChanged += OnLocationChanged;
+        var user = (await Authentication).User;
+        _admin = user.HasClaim(c => c.Type == ZefirinClient.AdminClaim);
+        if (_admin)
+        {
+            await ShowProjectsAsync();
+        }
+        else if (user.FindFirst(ZefirinClient.ProjectClaim)?.Value is { } own)
+        {
+            (_label, _shown) = ("Project", [(own, own)]);
+            try
+            {
+                _shown = [(own, (await Api.ProjectAsync(own)).Name)];
+            }
+            catch (ZefirinException)
+            {
+                // The page itself says what is wrong.
+            }
+        }
+    }
+
+    // A few projects are all in the sidebar; of many, those that were opened last.
+    private async Task ShowProjectsAsync()
+    {
+        if (OpenProject is null || _projects.All(p => p.Slug != OpenProject))
+        {
+            // A project may have been made, renamed or deleted since.
+            Show();
+            try
+            {
+                _projects = await Api.ProjectsAsync();
+            }
+            catch (ZefirinException)
+            {
+                // The page itself says what is wrong.
+            }
+        }
+
+        if (OpenProject is { } open && _projects.Any(p => p.Slug == open)) await Preferences.OpenedAsync(open);
+        Show();
+
+        void Show()
+        {
+            const int few = 8;
+            var shown = _projects.Count <= few ? _projects.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
+                : Preferences.Recent.Select(slug => _projects.FirstOrDefault(p => p.Slug == slug)).OfType<ProjectInfo>();
+            (_label, _shown) = (_projects.Count <= few ? "Projects" : "Recent projects", [.. shown.Select(p => (p.Slug, p.Name))]);
+        }
+    }
+
+    private async Task SignOutAsync()
+    {
+        await Session.SignOutAsync();
+        await Preferences.ForgetProjectsAsync();
+        Navigation.NavigateTo("login");
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e) => InvokeAsync(async () =>
+    {
+        _open = false;
+        if (_admin) await ShowProjectsAsync();
+        StateHasChanged();
+    });
+
+    public void Dispose() => Navigation.LocationChanged -= OnLocationChanged;
+}

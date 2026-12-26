@@ -1,0 +1,17 @@
+@* A state in one or two words. The reason, if there is one, shows when it is pointed at or focused. *@
+@if (string.IsNullOrEmpty(Reason))
+{
+    <WaxBadge Variant="WaxBadgeVariant.Soft" Size="WaxBadgeSize.Small" Color="Color" Class="whitespace-nowrap">@Text</WaxBadge>
+}
+else
+{
+    <WaxTooltip Text="@Reason"><WaxBadge Variant="WaxBadgeVariant.Soft" Size="WaxBadgeSize.Small" Color="Color" Class="whitespace-nowrap" tabindex="0">@Text</WaxBadge></WaxTooltip>
+}
+
+@code {
+    [Parameter, EditorRequired] public string Text { get; set; } = "";
+
+    [Parameter, EditorRequired] public WaxColor Color { get; set; } = Tone.Quiet;
+
+    [Parameter] public string? Reason { get; set; }
+}

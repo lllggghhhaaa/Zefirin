@@ -1,0 +1,14 @@
+@* While something is loaded or done. *@
+<div class="@Class" role="status">
+    <p class="m-0 mb-2 text-sm text-muted-foreground">@Text</p>
+    <WaxProgressBar Class="h-1.5 max-w-xs" Indeterminate="@(Percent is null)" Value="@((int)(Percent ?? 0))" aria-label="@Text" />
+</div>
+
+@code {
+    [Parameter] public string Text { get; set; } = "Loading…";
+
+    /// <summary>Null if not known.</summary>
+    [Parameter] public double? Percent { get; set; }
+
+    [Parameter] public string? Class { get; set; }
+}

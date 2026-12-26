@@ -1,0 +1,170 @@
+@page "/projects/{Slug}/keys"
+@inject ZefirinClient Api
+@inject IWaxDialogService Dialogs
+@inject IWaxAlertService Alerts
+@inject IJSRuntime Js
+
+<PageTitle>Keys - @Slug - Zefirin</PageTitle>
+<ProjectHeader Slug="@Slug" Project="_project" />
+<ErrorNote Error="@_error" OnRetry="LoadAsync" />
+
+<Section Class="mt-0" Title="API keys" Description="For apps that call the API.">
+<Action><WaxButton OnClick="OpenDialog"><Icon><LucideIcon Name="plus" Size="16" /></Icon><ChildContent>New key</ChildContent></WaxButton></Action>
+<ChildContent>
+<WaxDataTable Items="_keys" Label="API keys" RowKey="k => k.Id" Loading="@(_keys is null && _error is null)" MinWidth="40rem" MaxHeight="none">
+    <ChildContent>
+        <WaxDataColumn TItem="KeyInfo" Title="Name" Value="k => k.Name" Sortable="true" />
+        <WaxDataColumn TItem="KeyInfo" Title="Scope" Width="7rem"><Badge Text="@context.Scope.ToString()" Color="@(context.Scope switch { KeyScope.Admin => Tone.Bad, KeyScope.Write => Tone.Busy, _ => Tone.Good })" /></WaxDataColumn>
+        <WaxDataColumn TItem="KeyInfo" Title="Limited to" Value="@(k => k.Prefix ?? "All files")" />
+        <WaxDataColumn TItem="KeyInfo" Title="@($"Created ({Format.Zone})")" Value="k => Format.Date(k.Created)" Numeric="true" Sortable="true" Width="12.5rem" />
+        <WaxDataColumn TItem="KeyInfo" Title="Actions" Align="WaxColumnAlign.Center" Width="6rem">
+            <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Delete {context.Name}")" OnClick="() => DeleteKeyAsync(context)"><LucideIcon Name="trash" Size="15" /></WaxIconButton>
+        </WaxDataColumn>
+    </ChildContent>
+    <EmptyContent>
+        <Empty Headline="No API keys yet" Detail="An app needs one to store and read files.">
+            <WaxButton Size="WaxButtonSize.Small" Variant="WaxButtonVariant.Tonal" OnClick="OpenDialog">New key</WaxButton>
+        </Empty>
+    </EmptyContent>
+</WaxDataTable>
+</ChildContent>
+</Section>
+
+<Section Title="Signing keys" Description="The newest one signs links. Deleting one ends every link it signed.">
+<Action><WaxButton Class="shrink-0 whitespace-nowrap" Variant="WaxButtonVariant.Outlined" OnClick="CreateSigningKeyAsync">New signing key</WaxButton></Action>
+<ChildContent>
+<WaxDataTable Items="_signingKeys" Label="Signing keys" RowKey="k => k.Id" Loading="@(_signingKeys is null && _error is null)" MaxHeight="none">
+    <ChildContent>
+        <WaxDataColumn TItem="SigningKeyInfo" Title="ID" Value="k => k.Id" Numeric="true" />
+        <WaxDataColumn TItem="SigningKeyInfo" Title="@($"Created ({Format.Zone})")" Value="k => Format.Date(k.Created)" Numeric="true" Width="12.5rem" />
+        <WaxDataColumn TItem="SigningKeyInfo" Title="Actions" Align="WaxColumnAlign.Center" Width="6rem">
+            <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Delete {context.Id}")" OnClick="() => DeleteSigningKeyAsync(context)"><LucideIcon Name="trash" Size="15" /></WaxIconButton>
+        </WaxDataColumn>
+    </ChildContent>
+    <EmptyContent><Empty Headline="No signing key" Detail="No links can be created without one." /></EmptyContent>
+</WaxDataTable>
+</ChildContent>
+</Section>
+
+<WaxDialog Open="_creating" Title="New API key" ConfirmText="Create" Error="@_dialogError" CloseOnEscape="true"
+           ConfirmDisabled="@(string.IsNullOrWhiteSpace(_name))" OnConfirm="CreateKeyAsync" OnClosed="() => _creating = false">
+    <div class="space-y-4">
+        <WaxTextField Label="Name" @bind-Value="_name" Helper="Where it is used, e.g. website" />
+        <fieldset class="m-0 border-0 p-0">
+            <legend class="mb-3 p-0 text-sm font-medium">Scope</legend>
+            <WaxRadio @bind-Value="_scope" Options="Scopes" aria-label="Scope" />
+        </fieldset>
+        @if (_scope != nameof(KeyScope.Admin))
+        {
+            <WaxTextField Label="Only paths starting with" @bind-Value="_prefix" Placeholder="Optional, e.g. avatars/" />
+        }
+    </div>
+</WaxDialog>
+
+<WaxDialog Open="_secret is not null" Title="Copy your new key" Description="It is shown only this once." CancelText="Done" ConfirmText="Copy"
+           CloseOnBackdrop="false" OnConfirm="CopyAsync" OnClosed="() => _secret = null">
+    @* Not to be read by whoever else sees the screen; copying works without showing it. *@
+    <WaxSpoiler Class="rounded-xl bg-muted" aria-label="Show or hide the secret"><span class="block break-all p-3 font-mono text-sm">@_secret</span></WaxSpoiler>
+</WaxDialog>
+
+@code {
+    private static readonly List<WaxRadio.RadioOption> Scopes =
+    [
+        new("Read", nameof(KeyScope.Read), "Download and list files"),
+        new("Write", nameof(KeyScope.Write), "Also upload and delete files"),
+        new("Admin", nameof(KeyScope.Admin), "Also manage keys, sign links and use this dashboard"),
+    ];
+
+    private ProjectInfo? _project;
+    private IReadOnlyList<KeyInfo>? _keys;
+    private IReadOnlyList<SigningKeyInfo>? _signingKeys;
+    private string? _error;
+    private string? _dialogError;
+    private string? _secret;
+    private bool _creating;
+    private string _name = "";
+    private string _prefix = "";
+    private string _scope = nameof(KeyScope.Read);
+
+    [Parameter] public string Slug { get; set; } = "";
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            _project = await Api.ProjectAsync(Slug);
+            _keys = await Api.KeysAsync(Slug);
+            _signingKeys = await Api.SigningKeysAsync(Slug);
+            _error = null;
+        }
+        catch (ZefirinException e)
+        {
+            _error = e.Message;
+        }
+    }
+
+    private void OpenDialog() => (_creating, _name, _prefix, _scope, _dialogError) = (true, "", "", nameof(KeyScope.Read), null);
+
+    private async Task CreateKeyAsync()
+    {
+        var scope = Enum.Parse<KeyScope>(_scope);
+        try
+        {
+            var created = await Api.CreateKeyAsync(Slug, new CreateKey(_name, scope, scope == KeyScope.Admin ? null : _prefix.Trim()));
+            (_creating, _secret) = (false, created.Secret);
+        }
+        catch (ZefirinException e)
+        {
+            _dialogError = e.Message;
+            return;
+        }
+
+        await LoadAsync();
+    }
+
+    private Task CreateSigningKeyAsync() => TryAsync(async () => _secret = (await Api.CreateSigningKeyAsync(Slug)).Secret);
+
+    private async Task DeleteKeyAsync(KeyInfo key)
+    {
+        if (await ConfirmAsync("Delete this API key?", $"Apps using \"{key.Name}\" lose access at once."))
+            await TryAsync(() => Api.DeleteKeyAsync(Slug, key.Id));
+    }
+
+    private async Task DeleteSigningKeyAsync(SigningKeyInfo key)
+    {
+        if (await ConfirmAsync("Delete this signing key?", "Every link signed with it stops working at once."))
+            await TryAsync(() => Api.DeleteSigningKeyAsync(Slug, key.Id));
+    }
+
+    private Task<bool> ConfirmAsync(string title, string description, string confirm = "Delete") =>
+        Dialogs.ConfirmAsync(new WaxConfirmRequest { Title = title, Description = description, ConfirmText = confirm, Danger = true });
+
+    private async Task CopyAsync()
+    {
+        try
+        {
+            await Js.InvokeVoidAsync("navigator.clipboard.writeText", _secret);
+            Alerts.Success("Key copied.");
+        }
+        catch (JSException)
+        {
+            Alerts.Error("The browser did not allow copying. Select the key and copy it yourself.");
+        }
+    }
+
+    private async Task TryAsync(Func<Task> action)
+    {
+        try
+        {
+            await action();
+        }
+        catch (ZefirinException e)
+        {
+            Alerts.Error(e.Message);
+        }
+
+        await LoadAsync();
+    }
+}

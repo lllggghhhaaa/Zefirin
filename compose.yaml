@@ -1,0 +1,21 @@
+# docker compose up -d
+# The first start creates the admin key: docker compose exec server cat /data/drive1/meta/admin.key
+# Sign in with it on http://localhost:8080/dashboard/
+services:
+  server:
+    build: .
+    restart: unless-stopped
+    ports: [ "127.0.0.1:8080:8080" ] # Put a proxy with HTTPS in front before opening it to others.
+    volumes: [ "drive1:/data/drive1" ]
+    # Creates a project and keys for your app at the start. Keep the secrets in a file .env beside this one.
+    # environment:
+    #   Zefirin__Projects__my-app__Keys__app__Secret: ${ZEFIRIN_APP_KEY:?}
+    #   Zefirin__Projects__my-app__Keys__app__Scope: Write
+    #   Zefirin__Projects__my-app__SigningKeys__app: ${ZEFIRIN_SIGNING_SECRET:?}
+    security_opt: [ "no-new-privileges:true" ]
+    cap_drop: [ ALL ]
+    # Time to finish running requests and to close the storage.
+    stop_grace_period: 40s
+
+volumes:
+  drive1:

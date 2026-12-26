@@ -1,0 +1,16 @@
+@* A failed request, with a way to repeat it. *@
+@if (Error is not null)
+{
+    <WaxAlert Class="my-6 items-center" Message="@Error" Icon="cloud-off">
+        @if (OnRetry.HasDelegate)
+        {
+            <WaxButton Class="mt-2" Size="WaxButtonSize.Small" Variant="WaxButtonVariant.DangerOutline" OnClick="OnRetry">Try again</WaxButton>
+        }
+    </WaxAlert>
+}
+
+@code {
+    [Parameter] public string? Error { get; set; }
+
+    [Parameter] public EventCallback OnRetry { get; set; }
+}

@@ -1,0 +1,17 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Zefirin.Client/Zefirin.Client.csproj" />
+    <Project Path="src/Zefirin.Contracts/Zefirin.Contracts.csproj" />
+    <Project Path="src/Zefirin.Dashboard/Zefirin.Dashboard.csproj" />
+    <Project Path="src/Zefirin.ImageWorker/Zefirin.ImageWorker.csproj" />
+    <Project Path="src/Zefirin.Imaging/Zefirin.Imaging.csproj" />
+    <Project Path="src/Zefirin.Server/Zefirin.Server.csproj" />
+    <Project Path="src/Zefirin.Storage/Zefirin.Storage.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Zefirin.Tests/Zefirin.Tests.csproj" />
+  </Folder>
+  <Folder Name="/bench/">
+    <Project Path="bench/Zefirin.Benchmarks/Zefirin.Benchmarks.csproj" />
+  </Folder>
+</Solution>

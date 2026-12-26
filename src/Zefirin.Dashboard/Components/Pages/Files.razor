@@ -1,0 +1,885 @@
+@page "/projects/{Slug}"
+@inject ZefirinClient Api
+@inject NavigationManager Navigation
+@inject IWaxDialogService Dialogs
+@inject IWaxAlertService Alerts
+@inject IWaxMenuService Menus
+@inject IJSRuntime Js
+@implements IAsyncDisposable
+
+<PageTitle>@Slug - Zefirin</PageTitle>
+<ProjectHeader Slug="@Slug" Project="_project" />
+
+<div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+    <WaxBreadcrumb Items="Crumbs" AriaLabel="Folder" />
+    <WaxButton Variant="@(_uploading ? WaxButtonVariant.Tonal : WaxButtonVariant.Filled)" OnClick="() => _uploading = !_uploading">
+        <Icon><LucideIcon Name="@(_uploading ? "x" : "upload")" Size="16" /></Icon>
+        <ChildContent>@(_uploading ? "Close upload" : "Upload")</ChildContent>
+    </WaxButton>
+</div>
+
+@if (_uploading)
+{
+    <WaxCard Variant="WaxCardVariant.Flat" Compact="true" Class="mb-6">
+        @* A new queue per folder, so files can't land in the wrong one. *@
+        <div data-uploads>
+        <WaxUploadQueue @key="_folder" GetTarget="GetTargetAsync" OnUploaded="FinishUploadAsync" OnQueueCompleted="LoadAsync" />
+        </div>
+        <div class="mt-4 flex flex-wrap items-end gap-4">
+            <div class="min-w-64 flex-1"><WaxTextField Label="Subfolder" @bind-Value="_subfolder" Placeholder="Optional, e.g. 2026/photos" /></div>
+            <WaxSettingRow Class="w-auto" @bind-Value="_replace" Title="Replace existing files" Description="Otherwise they are kept, and the upload fails" />
+        </div>
+    </WaxCard>
+}
+
+<ErrorNote Error="@_error" OnRetry="LoadAsync" />
+
+<div class="mb-3 flex min-h-14 flex-wrap items-center gap-3">
+    @if (_busy is not null)
+    {
+        <Working Text="@_busy" Percent="_done" Class="w-full" />
+    }
+    else if (_selected.Count > 0)
+    {
+        <p class="m-0 mr-2 text-sm font-medium" role="status">@_selected.Count.ToString("N0") selected</p>
+        <WaxButton Size="WaxButtonSize.Small" Variant="WaxButtonVariant.Outlined" OnClick="() => OpenMove([.. _selected], copy: false)"><Icon><LucideIcon Name="folder-input" Size="15" /></Icon><ChildContent>Move</ChildContent></WaxButton>
+        <WaxButton Size="WaxButtonSize.Small" Variant="WaxButtonVariant.Outlined" OnClick="() => OpenMove([.. _selected], copy: true)"><Icon><LucideIcon Name="copy" Size="15" /></Icon><ChildContent>Copy</ChildContent></WaxButton>
+        <WaxButton Size="WaxButtonSize.Small" Variant="WaxButtonVariant.DangerOutline" OnClick="() => DeleteAsync([.. _selected])"><Icon><LucideIcon Name="trash" Size="15" /></Icon><ChildContent>Delete</ChildContent></WaxButton>
+        <WaxButton Size="WaxButtonSize.Small" Variant="WaxButtonVariant.Text" OnClick="() => _selected = []">Clear selection</WaxButton>
+    }
+    else
+    {
+        <div class="w-full sm:max-w-xs"><WaxTextField Label="@(_folder.Length == 0 ? "Find files" : "Find files in this folder")" Value="@_search" ValueChanged="SearchAsync" Type="search" Autocomplete="off"><Icon><LucideIcon Name="search" Size="16" /></Icon></WaxTextField></div>
+    }
+</div>
+
+<WaxDataTable Items="_rows" Label="Files" RowKey="r => r.Path" Loading="@(_rows is null && _error is null)" MinWidth="54rem" MaxHeight="36rem" OnRowClick="@((Row r) => Open(r))"
+              Selection="WaxTableSelection.Multiple" @bind-SelectedItems="_selected">
+    <ChildContent>
+        <WaxDataColumn TItem="Row" Title="Name" SortBy="r => r.Name" Sortable="true">
+            <span class="flex items-center gap-2.5">
+                <LucideIcon Name="@Icon(context)" Size="16" ClassName="@(context.File is null ? "shrink-0 text-primary" : "shrink-0 text-muted-foreground")" />
+                <span class="min-w-0">
+                    <span class="block truncate" title="@context.Name">@context.Name</span>
+                    @if (_search.Length > 0 && FolderOf(context.Path) is { Length: > 0 } inside)
+                    {
+                        <span class="block truncate text-xs text-muted-foreground" title="@inside">@inside</span>
+                    }
+                </span>
+                @if (context.File is { Cold: true })
+                {
+                    <LucideIcon Name="snowflake" Size="14" ClassName="shrink-0 text-muted-foreground" Title="In cold storage: reading it takes longer the first time" />
+                }
+            </span>
+        </WaxDataColumn>
+        <WaxDataColumn TItem="Row" Title="Type" Value="@(r => r.File?.ContentType)" Sortable="true" Width="10rem" />
+        <WaxDataColumn TItem="Row" Title="Size" SortBy="@(r => r.File?.Length)" Align="WaxColumnAlign.End" Sortable="true" Width="7rem">
+            @if (context.File is { } file)
+            {
+                <span class="font-mono" title="@(Format.Saved(file.Length, file.StoredLength) is { } saved ? $"{Format.Bytes(file.StoredLength)} on the drive, {saved} saved" : null)">@Format.Bytes(file.Length)</span>
+            }
+        </WaxDataColumn>
+        <WaxDataColumn TItem="Row" Title="@($"Modified ({Format.Zone})")" Value="@(r => r.File is null ? null : Format.Date(r.File.Modified))" Numeric="true" Sortable="true" Width="12.5rem" />
+        <WaxDataColumn TItem="Row" Title="Actions" StopRowClick="true" Align="WaxColumnAlign.End" Width="9rem">
+            @if (context.File is { } file)
+            {
+                <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Download {context.Name}")" OnClick="() => DownloadAsync(file)"><LucideIcon Name="download" Size="15" /></WaxIconButton>
+                <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Share {context.Name}")" OnClick="() => Share(file)"><LucideIcon Name="link" Size="15" /></WaxIconButton>
+            }
+            @* The span gets the click too, and with it the place for the menu. *@
+            <span @onclick="e => ShowMenuAsync(context, e)"><WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"More for {context.Name}")" aria-haspopup="menu"><LucideIcon Name="ellipsis-vertical" Size="15" /></WaxIconButton></span>
+        </WaxDataColumn>
+    </ChildContent>
+    <EmptyContent>
+        @if (_search.Length > 0)
+        {
+            <Empty Headline="Nothing found" Detail="No file in this folder or its subfolders has this in its path." />
+        }
+        else
+        {
+            <Empty Headline="No files here yet" Detail="Drop some anywhere on this page, or choose them.">
+                <WaxButton Size="WaxButtonSize.Small" Variant="WaxButtonVariant.Tonal" OnClick="() => _uploading = true">Upload</WaxButton>
+            </Empty>
+        }
+    </EmptyContent>
+</WaxDataTable>
+
+<FilePreview Slug="@Slug" File="_preview" HasPrevious="@(Neighbor(-1) is not null)" HasNext="@(Neighbor(1) is not null)" OnStep="step => _preview = Neighbor(step) ?? _preview"
+             OnOpen="OpenFileAsync" OnDownload="file => DownloadAsync(file)" OnShare="@(file => { _preview = null; return Share(file); })" OnClosed="() => _preview = null" />
+
+@if (_next is not null)
+{
+    <WaxButton Class="mt-4" Variant="WaxButtonVariant.Outlined" OnClick="LoadMoreAsync">Load more</WaxButton>
+}
+
+<WaxDialog Open="_moving.Count > 0" Title="@MoveTitle" Description="@(_moving is [{ } only] ? only.Path : null)" ConfirmText="@(_copying ? "Copy" : "Move")" CloseOnEscape="true"
+           Error="@_moveError" OnConfirm="MoveAsync" OnClosed="() => _moving = []">
+    <div class="space-y-4">
+        <WaxTextField Label="@(_moving is [{ File: not null }] ? "New path" : _moving.Count == 1 ? "New folder" : "Into the folder")" @bind-Value="_target"
+                      Placeholder="@(_moving.Count > 1 ? "The top of the project" : "")" Helper="From the top of the project. Folders that don't exist are made." Autocomplete="off" />
+        <WaxSettingRow @bind-Value="_overwrite" Title="Replace files that are there already" />
+    </div>
+</WaxDialog>
+
+<WaxDialog Open="_details is not null" Title="Details" Description="@_details?.Path" CancelText="Close" CloseOnEscape="true" OnClosed="() => _details = null">
+    @if (_details is { } shown)
+    {
+        <dl class="m-0 space-y-3 text-sm">
+            @foreach (var (name, value) in Details(shown))
+            {
+                <div><dt class="text-xs text-muted-foreground">@name</dt><dd class="m-0 break-all">@value</dd></div>
+            }
+        </dl>
+    }
+</WaxDialog>
+
+<WaxDialog Open="_shared is not null" Title="Share a file" Description="@_shared?.Path" CancelText="Close" ConfirmText="Copy link" CloseOnEscape="true"
+           Error="@_shareError" ConfirmDisabled="Link is null" OnConfirm="CopyAsync" OnClosed="() => _shared = null">
+    <div class="space-y-4">
+        @if (_image is not null && Link is { } preview)
+        {
+            <div class="flex h-48 items-center justify-center rounded-xl bg-muted p-2">
+                <img src="@preview" alt="@_shared?.Path" class="max-h-full max-w-full rounded-lg object-contain" />
+            </div>
+            <WaxSelect TValue="string" Label="Size" @bind-Value="_preset" Options="Sizes" />
+        }
+        @if (_shared?.PublicUrl is not null)
+        {
+            <p class="m-0 text-sm">This file is public. The address below never expires, and is safe to cache.</p>
+        }
+        else
+        {
+            <WaxSelect TValue="string" Label="Works for" Value="@_lifetime" ValueChanged="ChangeLifetimeAsync" Options="Lifetimes" />
+            @if (_lifetime == UntilDay)
+            {
+                <WaxDatePicker Label="Until the end of" Value="_lastDay" ValueChanged="ChangeLastDayAsync" MinDate="DateTime.Today" MaxDate="DateTime.Today.AddDays(29)" Clearable="false" />
+            }
+        }
+        <div class="flex flex-col items-center gap-4 sm:flex-row">
+            <p class="m-0 max-h-40 w-full min-w-0 flex-1 overflow-y-auto break-all rounded-xl bg-muted p-3 font-mono text-xs">@(Link ?? "…")</p>
+            @if (Link is { } link)
+            {
+                <WaxQrCode Value="@link" Size="160" QuietZone="2" ErrorCorrection="WaxQrCodeErrorCorrection.Low" Label="QR code of the link, to open it on a phone" Class="shrink-0 rounded-xl" />
+            }
+        </div>
+        <p class="m-0 text-sm text-muted-foreground">
+            @(_shared?.PublicUrl is not null
+                ? "After the file is replaced, it leads to the new version."
+                : $"Anyone with the link can download the file{(_link is null ? "" : $" until {Format.Date(_link.Expires)} {Format.Zone}")}.")
+        </p>
+    </div>
+</WaxDialog>
+
+<WaxDialog Open="_focusOf is not null" Title="Focus point" Description="@_focusOf?.Path" ConfirmText="Save" CloseOnEscape="true"
+           Error="@_focusError" ConfirmDisabled="_focusImage is null" OnConfirm="SaveFocusAsync" OnClosed="() => _focusOf = null">
+    @if (_focusImage is { } focused && _focusUrl is not null)
+    {
+        var (width, height) = FocusSize(focused);
+        <p class="m-0 mb-3 text-sm">Click what should stay visible when the image is cropped. This changes presets that fill their size.</p>
+        <div class="flex justify-center rounded-xl bg-muted p-2">
+            @* Its size is set here, so a click can be turned into a share of the image without asking the browser. *@
+            <div class="relative shrink-0 cursor-crosshair overflow-hidden rounded-lg" style="@Css($"width:{width}px;height:{height}px")" @onclick="e => PickFocus(e, width, height)">
+                <img src="@_focusUrl" alt="@_focusOf?.Path" draggable="false" class="pointer-events-none block h-full w-full" />
+                <span class="pointer-events-none absolute h-6 w-6 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-primary/60 shadow-md" style="@Css($"left:{_focusX}%;top:{_focusY}%")"></span>
+            </div>
+        </div>
+        <div class="mt-4 space-y-3">
+            <WaxSlider Label="From the left, in %" @bind-Value="_focusX" Step="0.5" />
+            <WaxSlider Label="From the top, in %" @bind-Value="_focusY" Step="0.5" />
+        </div>
+        @if (focused.Focus is not null)
+        {
+            <WaxButton Class="mt-3" Variant="WaxButtonVariant.Text" OnClick="RemoveFocusAsync">Remove the focus point</WaxButton>
+        }
+    }
+    else if (_focusError is null)
+    {
+        <Working />
+    }
+</WaxDialog>
+
+<WaxDialog Open="_versionsOf is not null" Title="Versions" Description="@_versionsOf" CancelText="Close" CloseOnEscape="true" Error="@_versionsError" OnClosed="() => _versionsOf = null">
+    @if (_versions is { Count: > 0 })
+    {
+        <ul class="m-0 max-h-80 list-none divide-y divide-border overflow-y-auto p-0">
+            @foreach (var version in _versions)
+            {
+                <li class="flex items-center justify-between gap-3 py-2.5" @key="version.Version">
+                    <div>
+                        <p class="m-0 flex flex-wrap items-center gap-2 font-mono text-sm">@Format.Date(version.Modified) @Format.Zone, @Format.Bytes(version.Length)
+                            @if (version.Replaced is null)
+                            {
+                                <Badge Text="Current" Color="Tone.Good" />
+                            }
+                        </p>
+                        <p class="m-0 text-xs text-muted-foreground">@(version.Replaced is null ? "What everyone gets" : version.Expires is { } expires ? $"Kept until {Format.Date(expires)}" : "Will be removed soon")</p>
+                    </div>
+                    @if (version.Replaced is not null)
+                    {
+                        <div class="flex shrink-0 gap-1">
+                            <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Download the version of {Format.Date(version.Modified)}")" OnClick="() => DownloadAsync(version)"><LucideIcon Name="download" Size="15" /></WaxIconButton>
+                            <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Restore the version of {Format.Date(version.Modified)}")" OnClick="() => RestoreAsync(version)"><LucideIcon Name="rotate-ccw" Size="15" /></WaxIconButton>
+                            <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Delete the version of {Format.Date(version.Modified)}")" OnClick="() => PurgeAsync(version)"><LucideIcon Name="trash" Size="15" /></WaxIconButton>
+                        </div>
+                    }
+                </li>
+            }
+        </ul>
+    }
+    @if (_project is { Versions: null })
+    {
+        <WaxAlert Class="mt-3" Severity="WaxAlertSeverity.Info" Message="Older versions are not kept. You can turn that on in the settings." />
+    }
+</WaxDialog>
+
+@code {
+    private static readonly WaxSelectOptionItem[] Lifetimes =
+        [new("3600", "1 hour"), new("86400", "1 day"), new("604800", "7 days"), new("2592000", "30 days"), new(UntilDay, "Until a day you choose")];
+
+    private const string UntilDay = "day";
+
+    private sealed record Row(string Path, string Name, FileInfo? File);
+
+    // Above this size, files go up in parts, several at a time.
+    private const long PartsFrom = 32 * 1024 * 1024;
+
+    private readonly Dictionary<WaxUploadFile, Guid> _uploads = [];
+    private DotNetObjectReference<Files>? _self;
+    private IJSObjectReference? _drops;
+    private ProjectInfo? _project;
+    private string? _versionsOf;
+    private string? _versionsError;
+    private IReadOnlyList<FileVersionInfo>? _versions;
+    private List<Row>? _rows;
+    private string? _next;
+    private IReadOnlyCollection<Row> _selected = [];
+    private string _search = "";
+    private string? _busy;
+    private double? _done; // In percent.
+    private List<Row> _moving = [];
+    private bool _copying;
+    private bool _overwrite;
+    private string _target = "";
+    private string? _moveError;
+    private FileInfo? _details;
+    private FileInfo? _preview;
+    private string? _error;
+    private string _folder = "";
+    private string? _loaded;
+    private bool _uploading;
+    private bool _replace;
+    private string _subfolder = "";
+    private FileInfo? _shared;
+    private ImageInfo? _image;
+    private string _preset = "";
+    private SignedUrl? _link;
+    private string _lifetime = "3600";
+    private DateTime _lastDay = DateTime.Today;
+    private string? _shareError;
+    private FileInfo? _focusOf;
+    private ImageInfo? _focusImage;
+    private string? _focusUrl;
+    private string? _focusError;
+    private double _focusX;
+    private double _focusY;
+
+    [Parameter] public string Slug { get; set; } = "";
+
+    private string? Link => (_preset, _shared?.PublicUrl) switch
+    {
+        ("", { } url) => url,
+        ({ } preset, { }) => _image?.Urls?.GetValueOrDefault(preset),
+        ("", _) => _link?.Url,
+        _ => _link is null ? null : $"{_link.Url}&preset={_preset}",
+    };
+
+    private WaxSelectOptionItem[] Sizes =>
+    [
+        new("", $"Original, {_image?.Width} × {_image?.Height}"),
+        .. (_project?.Presets ?? new Dictionary<string, ImagePreset>()).Where(p => p.Value.IsFor(_shared?.Path ?? "")).Select(p => p.Key).Order(StringComparer.Ordinal).Select(name => new WaxSelectOptionItem(name, name)),
+    ];
+
+    /// <summary>The open folder, ending in "/".</summary>
+    [SupplyParameterFromQuery] private string? Folder { get; set; }
+
+    private List<WaxBreadcrumbItem> Crumbs
+    {
+        get
+        {
+            List<WaxBreadcrumbItem> crumbs = [new("All files", FolderUrl(""), "folder")];
+            for (var end = _folder.IndexOf('/'); end >= 0; end = _folder.IndexOf('/', end + 1))
+                crumbs.Add(new(LastPart(_folder[..end]), FolderUrl(_folder[..(end + 1)])));
+            return crumbs;
+        }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var folder = string.IsNullOrEmpty(Folder) ? "" : Folder.TrimEnd('/') + "/";
+        var key = $"{Slug}/{folder}";
+        if (key == _loaded) return;
+        (_loaded, _folder, _rows, _next, _selected, _search) = (key, folder, null, null, [], "");
+        await LoadAsync();
+    }
+
+    private string FolderUrl(string folder) => folder.Length == 0 ? $"projects/{Slug}" : $"projects/{Slug}?folder={Uri.EscapeDataString(folder)}";
+
+    private static string LastPart(string path) => path[(path.LastIndexOf('/') + 1)..];
+
+    private async Task LoadAsync()
+    {
+        var (open, folder, search) = (_loaded, _folder, _search);
+        try
+        {
+            var page = await Api.FilesAsync(Slug, folder, contains: search);
+            var project = await Api.ProjectAsync(Slug);
+            if (open != _loaded || search != _search) return; // Another folder or project was opened meanwhile.
+            (_rows, _next, _project, _error, _selected) = (Rows(page), page.Next, project, null, []);
+        }
+        catch (ZefirinException e)
+        {
+            if (open == _loaded && search == _search) _error = e.Message;
+        }
+    }
+
+    /// <summary>The folder of a file that was found, as seen from the open one.</summary>
+    private string FolderOf(string path) => path[_folder.Length..(path.LastIndexOf('/') + 1)];
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+        try
+        {
+            _self = DotNetObjectReference.Create(this);
+            await using var module = await Js.InvokeAsync<IJSObjectReference>("import", "./drop.js");
+            _drops = await module.InvokeAsync<IJSObjectReference>("watch", _self);
+        }
+        catch (JSException)
+        {
+            // Then files can only be dropped on the upload panel.
+        }
+    }
+
+    [JSInvokable]
+    public void OpenUpload()
+    {
+        _uploading = true;
+        StateHasChanged();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            if (_drops is not null)
+            {
+                await _drops.InvokeVoidAsync("stop");
+                await _drops.DisposeAsync();
+            }
+        }
+        catch (JSException)
+        {
+            // The page is gone.
+        }
+
+        _self?.Dispose();
+    }
+
+    private Task SearchAsync(string text)
+    {
+        _search = text;
+        return LoadAsync();
+    }
+
+    private Task LoadMoreAsync() => TryAsync(async () =>
+    {
+        var (open, search, next) = (_loaded, _search, _next);
+        var page = await Api.FilesAsync(Slug, _folder, next, contains: search);
+        if (open != _loaded || search != _search || next != _next) return;
+        (_rows, _next) = ([.. _rows ?? [], .. Rows(page)], page.Next);
+    });
+
+    private static List<Row> Rows(FileList page) =>
+    [
+        .. page.Folders.Select(f => new Row(f, LastPart(f.TrimEnd('/')), null)),
+        .. page.Files.Select(f => new Row(f.Path, LastPart(f.Path), f)),
+    ];
+
+    private void Open(Row row)
+    {
+        if (row.File is null) Navigation.NavigateTo(FolderUrl(row.Path));
+        else _preview = row.File;
+    }
+
+    private Task OpenFileAsync(FileInfo file) => TryAsync(async () => await OpenTabAsync((await SignAsync(file, 300)).Url));
+
+    /// <summary>The file this many places after the one in the preview, in the order of the server's list.</summary>
+    private FileInfo? Neighbor(int step)
+    {
+        var files = _rows?.Where(r => r.File is not null).Select(r => r.File!).ToList() ?? [];
+        var at = files.IndexOf(_preview!);
+        return at < 0 ? null : files.ElementAtOrDefault(at + step);
+    }
+
+    private async Task CopyPathAsync(string path)
+    {
+        try
+        {
+            await Js.InvokeVoidAsync("navigator.clipboard.writeText", path);
+            Alerts.Success("Path copied.");
+        }
+        catch (JSException)
+        {
+            Alerts.Error("The browser did not allow copying.");
+        }
+    }
+
+    private Task DownloadAsync(FileInfo file) => TryAsync(async () => await OpenTabAsync((await SignAsync(file, 300)).Url + "&download"));
+
+    private async Task OpenTabAsync(string url)
+    {
+        try
+        {
+            await Js.InvokeVoidAsync("open", url, "_blank", "noopener");
+        }
+        catch (JSException)
+        {
+            Alerts.Error("The browser did not open the file.");
+        }
+    }
+
+    private Task<SignedUrl> SignAsync(FileInfo file, int seconds) => Api.SignAsync(Slug, new SignRequest("GET", file.Path, seconds));
+
+    // The browser sends the file straight to the storage server; it never passes through the dashboard.
+    private async Task<WaxUploadTarget> GetTargetAsync(WaxUploadFile file)
+    {
+        var folder = _subfolder.Trim().Trim('/');
+        var path = _folder + (folder.Length == 0 ? "" : folder + "/") + file.Name;
+        var type = file.ContentType.Length == 0 ? "application/octet-stream" : file.ContentType;
+        SignedUrl signed;
+        try
+        {
+            if (!_replace && await Api.ExistsAsync(Slug, path)) throw new ZefirinException(null, "a file with this name already exists.");
+            // The browser sends the file elsewhere and wouldn't show why it was refused.
+            if (!_replace && await Api.ProjectAsync(Slug) is { Limits: { } limits } project
+                && (project.Bytes + project.UploadBytes + file.Size > limits.MaxBytes || project.Files >= limits.MaxFiles))
+                throw new ZefirinException(null, "the project has reached its storage limit.");
+            if (file.Size > PartsFrom)
+            {
+                // Trying again after a failure starts over.
+                if (_uploads.Remove(file, out var earlier)) await Api.CancelUploadAsync(Slug, earlier);
+                var upload = await Api.CreateUploadAsync(Slug, new CreateUpload(path, type, file.Size));
+                _uploads[file] = upload.Id;
+                var parts = await Api.SignPartsAsync(Slug, upload.Id, 24 * 3600);
+                return new WaxUploadTarget
+                {
+                    PartSize = upload.PartSize,
+                    PartUrls = [.. Enumerable.Range(1, WaxUploadTarget.PartCount(file.Size, upload.PartSize)).Select(n => parts.Url.Replace("{part}", n.ToString()))],
+                };
+            }
+
+            signed = await Api.SignAsync(Slug, new SignRequest("PUT", path, 3600, MaxLength: file.Size, ContentType: type));
+        }
+        catch (ZefirinException e)
+        {
+            // The queue only says that it failed, not why.
+            Alerts.Error($"{file.Name}: {e.Message}");
+            throw;
+        }
+
+        var headers = new Dictionary<string, string> { ["Content-Type"] = type };
+        if (!_replace) headers["If-None-Match"] = "*";
+        return new WaxUploadTarget { Url = signed.Url, Headers = headers };
+    }
+
+    private async Task FinishUploadAsync(WaxUploadResult result)
+    {
+        if (!_uploads.TryGetValue(result.File, out var upload)) return;
+        try
+        {
+            await Api.CompleteUploadAsync(Slug, upload, _replace);
+            _uploads.Remove(result.File);
+        }
+        catch (ZefirinException e)
+        {
+            Alerts.Error($"{result.File.Name}: {e.Message}");
+            throw;
+        }
+    }
+
+    private async Task Share(FileInfo file)
+    {
+        (_shared, _link, _shareError, _image, _preset) = (file, null, null, null, "");
+        if (file.PublicUrl is null) await ChangeLifetimeAsync("3600");
+        if (!file.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)) return;
+        try
+        {
+            var image = await Api.ImageAsync(Slug, file.Path);
+            if (_shared == file) _image = image;
+        }
+        catch (ZefirinException)
+        {
+            // Not an image Zefirin can process: shared like any other file.
+        }
+    }
+
+    private async Task ChangeLifetimeAsync(string lifetime)
+    {
+        if (_shared is not { } file) return;
+        (_lifetime, _link, _shareError) = (lifetime, null, null);
+        var lastDay = _lastDay;
+        bool Current() => _shared == file && _lifetime == lifetime && _lastDay == lastDay; // Or it would be the link of another file.
+        try
+        {
+            var seconds = lifetime == UntilDay ? (int)(new DateTimeOffset(_lastDay.AddDays(1)) - DateTimeOffset.Now).TotalSeconds : int.Parse(lifetime);
+            var link = await SignAsync(file, Math.Clamp(seconds, 1, 30 * 24 * 3600));
+            if (Current()) _link = link;
+        }
+        catch (ZefirinException e)
+        {
+            if (Current()) _shareError = e.Message;
+        }
+    }
+
+    private Task ChangeLastDayAsync(DateTime? day)
+    {
+        _lastDay = day ?? DateTime.Today;
+        return ChangeLifetimeAsync(UntilDay);
+    }
+
+    private async Task CopyAsync()
+    {
+        try
+        {
+            await Js.InvokeVoidAsync("navigator.clipboard.writeText", Link);
+            Alerts.Success("Link copied.");
+            _shared = null;
+        }
+        catch (JSException)
+        {
+            _shareError = "The browser did not allow copying. Select the link and copy it yourself.";
+        }
+    }
+
+    private static bool IsPhoto(FileInfo file) =>
+        file.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase) && !file.ContentType.StartsWith("image/svg", StringComparison.OrdinalIgnoreCase);
+
+    private static string Css(FormattableString css) => FormattableString.Invariant(css);
+
+    /// <summary>As large as fits into 280 × 280 pixels, which phones have room for too.</summary>
+    private static (int Width, int Height) FocusSize(ImageInfo image)
+    {
+        var scale = 280.0 / Math.Max(image.Width, image.Height);
+        return (Math.Max(1, (int)Math.Round(image.Width * scale)), Math.Max(1, (int)Math.Round(image.Height * scale)));
+    }
+
+    private void PickFocus(MouseEventArgs e, int width, int height) =>
+        (_focusX, _focusY) = (Math.Round(Math.Clamp(e.OffsetX / width, 0, 1) * 100, 1), Math.Round(Math.Clamp(e.OffsetY / height, 0, 1) * 100, 1));
+
+    private async Task ShowFocusAsync(FileInfo file)
+    {
+        (_focusOf, _focusImage, _focusUrl, _focusError) = (file, null, null, null);
+        try
+        {
+            var image = await Api.ImageAsync(Slug, file.Path);
+            var url = (await SignAsync(file, 3600)).Url;
+            if (_focusOf != file) return; // Closed, or another one was opened meanwhile.
+            (_focusImage, _focusUrl) = (image, url);
+            (_focusX, _focusY) = ((image.Focus?.X ?? 0.5) * 100, (image.Focus?.Y ?? 0.5) * 100);
+        }
+        catch (ZefirinException e)
+        {
+            if (_focusOf == file) _focusError = e.Message;
+        }
+    }
+
+    private Task SaveFocusAsync() => ChangeFocusAsync(path => Api.SetFocusAsync(Slug, path, new FocusPoint(_focusX / 100, _focusY / 100)), "Focus point saved.");
+
+    private Task RemoveFocusAsync() => ChangeFocusAsync(path => Api.DeleteFocusAsync(Slug, path), "Focus point removed.");
+
+    private async Task ChangeFocusAsync(Func<string, Task> change, string done)
+    {
+        if (_focusOf is not { } file) return;
+        try
+        {
+            await change(file.Path);
+            Alerts.Success(done);
+            _focusOf = null;
+        }
+        catch (ZefirinException e)
+        {
+            _focusError = e.Message;
+        }
+    }
+
+    private async Task ShowVersionsAsync(string path)
+    {
+        (_versionsOf, _versions, _versionsError) = (path, null, null);
+        try
+        {
+            var versions = (await Api.VersionsAsync(Slug, path)).Files;
+            if (_versionsOf == path) _versions = versions;
+        }
+        catch (ZefirinException e)
+        {
+            _versionsError = e.Message;
+        }
+    }
+
+    private Task DownloadAsync(FileVersionInfo version) => TryAsync(async () =>
+        await OpenTabAsync((await Api.SignAsync(Slug, new SignRequest("GET", version.Path, 300, Version: version.Version))).Url + "&download"));
+
+    private async Task RestoreAsync(FileVersionInfo version)
+    {
+        try
+        {
+            await Api.RestoreAsync(Slug, version);
+            Alerts.Success("Restored. The file it replaced is now an older version.");
+        }
+        catch (ZefirinException e)
+        {
+            _versionsError = e.Message;
+            return;
+        }
+
+        await LoadAsync();
+        await ShowVersionsAsync(version.Path);
+    }
+
+    private async Task PurgeAsync(FileVersionInfo version)
+    {
+        if (!await Dialogs.ConfirmAsync(new WaxConfirmRequest
+            {
+                Title = "Delete this version?",
+                Description = $"The version of {version.Path} from {Format.Date(version.Modified)} {Format.Zone} will be removed. This can't be undone.",
+                ConfirmText = "Delete",
+                Danger = true,
+            })) return;
+        try
+        {
+            await Api.PurgeAsync(Slug, version.Path, version.Version);
+        }
+        catch (ZefirinException e)
+        {
+            _versionsError = e.Message;
+            return;
+        }
+
+        await LoadAsync();
+        await ShowVersionsAsync(version.Path);
+    }
+
+    /* ---- Menu, moving, deleting ---- */
+
+    private async Task ShowMenuAsync(Row row, MouseEventArgs e)
+    {
+        List<(WaxMenuItem Item, Func<Task> Run)> choices = [];
+        void Add(string label, string icon, Func<Task> run, bool danger = false) => choices.Add((new WaxMenuItem(label, icon, danger, disabled: _busy is not null), run));
+        Task Do(Action action)
+        {
+            action();
+            return Task.CompletedTask;
+        }
+
+        if (row.File is { } file)
+        {
+            Add("Details", "info", () => Do(() => _details = file));
+            Add("Versions", "history", () => ShowVersionsAsync(file.Path));
+            if (IsPhoto(file)) Add("Focus point", "crosshair", () => ShowFocusAsync(file));
+        }
+
+        Add("Copy path", "clipboard", () => CopyPathAsync(row.Path));
+        Add("Rename or move", "folder-input", () => Do(() => OpenMove([row], copy: false)));
+        Add("Copy", "copy", () => Do(() => OpenMove([row], copy: true)));
+        Add("Delete", "trash", () => DeleteAsync([row]), danger: true);
+        if (await Menus.ShowAsync(new WaxMenuOptions { HeaderLabel = row.Name, HeaderKind = row.File is null ? "folder" : "file", Items = [.. choices.Select(c => c.Item)] }, e) is { } index)
+            await choices[index].Run();
+    }
+
+    private static IEnumerable<(string, string)> Details(FileInfo file)
+    {
+        yield return ("Type", file.ContentType);
+        yield return ("Size", $"{Format.Bytes(file.Length)} ({file.Length:N0} bytes)");
+        if (Format.Saved(file.Length, file.StoredLength) is { } saved) yield return ("On the drive", $"{Format.Bytes(file.StoredLength)}, {saved} saved by compression");
+        yield return ("Modified", $"{Format.Date(file.Modified)} {Format.Zone}");
+        yield return ("SHA-256", file.Sha256);
+        if (file.PublicUrl is { } url) yield return ("Public address", url);
+        if (file.Cold) yield return ("Place", "In cold storage. Reading it takes longer the first time.");
+    }
+
+    private string MoveTitle => (_moving, _copying) switch
+    {
+        ([{ File: null }], false) => "Rename or move a folder",
+        ([{ File: null }], true) => "Copy a folder",
+        ([_], false) => "Rename or move a file",
+        ([_], true) => "Copy a file",
+        (_, var copy) => $"{(copy ? "Copy" : "Move")} {_moving.Count:N0} entries",
+    };
+
+    private void OpenMove(List<Row> rows, bool copy) =>
+        (_moving, _copying, _overwrite, _moveError, _target) = (rows, copy, false, null, rows is [{ } only] ? only.Path.TrimEnd('/') : _folder.TrimEnd('/'));
+
+    /// <summary>All files of these rows, with those in folders and their subfolders.</summary>
+    private async Task<List<(Row Row, FileInfo File)>> FilesOfAsync(IReadOnlyList<Row> rows)
+    {
+        List<(Row, FileInfo)> files = [];
+        foreach (var row in rows)
+        {
+            if (row.File is { } file)
+            {
+                files.Add((row, file));
+                continue;
+            }
+
+            string? next = null;
+            do
+            {
+                var page = await Api.FilesAsync(Slug, row.Path, next, withSubfolders: true);
+                files.AddRange(page.Files.Select(f => (row, f)));
+                next = page.Next;
+            }
+            while (next is not null);
+        }
+
+        return files;
+    }
+
+    private async Task MoveAsync()
+    {
+        var (rows, copy, overwrite) = (_moving, _copying, _overwrite);
+        var target = _target.Trim().Trim('/');
+        if (rows.Count == 0 || _busy is not null) return;
+        if (target.Length == 0 && rows is [{ File: not null }])
+        {
+            _moveError = "Enter a path.";
+            return;
+        }
+
+        List<BatchOperation> operations;
+        try
+        {
+            _busy = "Listing files…";
+            var folder = target.Length == 0 ? "" : target + "/";
+            operations =
+            [
+                .. (await FilesOfAsync(rows)).Select(f => new BatchOperation(
+                    copy ? BatchAction.Copy : BatchAction.Move, f.File.Path,
+                    rows.Count > 1 ? folder + f.Row.Name + f.File.Path[f.Row.Path.TrimEnd('/').Length..]
+                        : f.Row.File is null ? folder + f.File.Path[f.Row.Path.Length..] : target,
+                    IfNew: !overwrite, IfSha256: f.File.Sha256)),
+            ];
+        }
+        catch (ZefirinException e)
+        {
+            (_busy, _moveError) = (null, e.Message);
+            return;
+        }
+
+        if (operations.TrueForAll(o => o.Path == o.To))
+        {
+            (_busy, _moveError) = (null, copy ? "A copy needs another place." : "This is where it is already.");
+            return;
+        }
+
+        // The operations run at the same time and in several requests. If one wrote where another still has to read, a file could be lost.
+        var sources = operations.Select(o => o.Path).ToHashSet(StringComparer.Ordinal);
+        if (operations.Any(o => sources.Contains(o.To!)) || operations.DistinctBy(o => o.To).Count() != operations.Count)
+        {
+            (_busy, _moveError) = (null, "Some files would land on others that are being moved or copied too. Choose another place.");
+            return;
+        }
+
+        _moving = [];
+        await RunAsync(operations, copy ? "Copying" : "Moving", copy ? "copied" : "moved", 50); // Their content is read and written.
+    }
+
+    private async Task DeleteAsync(IReadOnlyList<Row> rows)
+    {
+        if (_busy is not null) return;
+        List<(Row Row, FileInfo File)> files;
+        try
+        {
+            _busy = "Listing files…";
+            files = await FilesOfAsync(rows);
+        }
+        catch (ZefirinException e)
+        {
+            Alerts.Error(e.Message);
+            return;
+        }
+        finally
+        {
+            _busy = null;
+        }
+
+        var what = files is [{ File: var single }] ? single.Path : $"{files.Count:N0} files";
+        if (!await Dialogs.ConfirmAsync(new WaxConfirmRequest
+            {
+                Title = files.Count == 1 ? "Delete this file?" : $"Delete {files.Count:N0} files?",
+                Description = $"{what} ({Format.Bytes(files.Sum(f => f.File.Length))}) will be deleted. {(_project?.Versions is { } kept ? $"You can restore {(files.Count == 1 ? "it" : "them")} from the trash for {kept.KeepDays} {(kept.KeepDays == 1 ? "day" : "days")}." : "This can't be undone.")}",
+                ConfirmText = "Delete",
+                Danger = true,
+            })) return;
+
+        await RunAsync([.. files.Select(f => new BatchOperation(BatchAction.Delete, f.File.Path, IfSha256: f.File.Sha256))], "Deleting", "deleted", 500);
+    }
+
+    private async Task RunAsync(List<BatchOperation> operations, string doing, string done, int atOnce)
+    {
+        var (completed, failed, problem) = (0, 0, (string?)null);
+        try
+        {
+            foreach (var part in operations.Chunk(atOnce))
+            {
+                (_busy, _done) = ($"{doing} files: {completed + failed:N0} of {operations.Count:N0}", 100.0 * (completed + failed) / operations.Count);
+                StateHasChanged();
+                var results = (await Api.BatchAsync(Slug, part)).Results;
+                for (var i = 0; i < results.Count; i++)
+                {
+                    if (results[i].Status < 300)
+                    {
+                        completed++;
+                        continue;
+                    }
+
+                    failed++;
+                    problem ??= results[i].Status == 412
+                        ? $"{part[i].Path}: {(part[i].IfNew ? "there is a file at the new place already, or it was changed in the meantime." : "it was changed in the meantime.")}"
+                        : $"{part[i].Path}: {results[i].Message}";
+                }
+            }
+        }
+        catch (ZefirinException e)
+        {
+            problem = e.Message;
+            failed = operations.Count - completed;
+        }
+
+        (_busy, _done) = (null, null);
+        if (failed > 0) Alerts.Error($"{completed:N0} files {done}, {failed:N0} not. {problem}");
+        else Alerts.Success($"{completed:N0} {(completed == 1 ? "file" : "files")} {done}.");
+        await LoadAsync();
+    }
+
+    private async Task TryAsync(Func<Task> action)
+    {
+        try
+        {
+            await action();
+        }
+        catch (ZefirinException e)
+        {
+            Alerts.Error(e.Message);
+        }
+    }
+
+    private static string Icon(Row row) => row.File?.ContentType.Split('/')[0] switch
+    {
+        null => "folder",
+        "image" => "image",
+        "video" => "film",
+        "audio" => "music",
+        "text" => "file-text",
+        _ => "file",
+    };
+}

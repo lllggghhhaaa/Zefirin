@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk" TreatAsLocalProperty="PublishAot">
+  <PropertyGroup>
+    <PublishAot>false</PublishAot><!-- Also when the server is published that way. -->
+    <OutputType>Exe</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Fewer threads and less memory for a process that does one thing at a time. -->
+    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <!-- Only the native library of this system; those of all systems together have 240 MB. -->
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">$(NETCoreSdkRuntimeIdentifier)</RuntimeIdentifier>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+    <!-- Otherwise publishing for another platform takes the program that was made for the last one. -->
+    <IntermediateOutputPath>$(BaseIntermediateOutputPath)$(Configuration)\$(RuntimeIdentifier)\</IntermediateOutputPath>
+    <SelfContained Condition="'$(SelfContained)' == ''">false</SelfContained>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Magick.NET-Q8-AnyCPU" Version="15.1.2" GeneratePathProperty="true" />
+    <!-- The licenses of ImageMagick and the libraries in it have to come along. -->
+    <None Include="$(PkgMagick_NET-Q8-AnyCPU)\Notice.txt" Link="ImageMagick-NOTICE.txt" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Zefirin.Imaging\Zefirin.Imaging.csproj" />
+  </ItemGroup>
+</Project>

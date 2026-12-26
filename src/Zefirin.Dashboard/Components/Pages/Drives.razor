@@ -1,0 +1,175 @@
+@page "/drives"
+@inherits StatsPage
+@inject IWaxAlertService Alerts
+@inject IWaxDialogService Dialogs
+
+<PageTitle>Drives - Zefirin</PageTitle>
+<h1 class="m-0 font-display text-3xl font-semibold">Drives</h1>
+
+<ErrorNote Error="@_error" OnRetry="LoadAsync" />
+
+@if (_stats is { } stats)
+{
+    <WaxCard Variant="WaxCardVariant.Flat" Class="mt-6">
+        <div class="flex items-start justify-between gap-4">
+            <div class="min-w-0">
+                <h2 class="m-0 flex flex-wrap items-center gap-2 text-base font-semibold">Copies and damage check
+                    @if (stats.Care.Checking)
+                    {
+                        <Badge Text="Checking" Color="Tone.Busy" />
+                    }
+                    else if (stats.Care.Damaged.Count > 0 || stats.Care.MissingCopies > 0)
+                    {
+                        <Badge Text="Needs attention" Color="Tone.Bad" />
+                    }
+                </h2>
+                <p class="m-0 mt-2 text-sm @(stats.Care.MissingCopies > 0 ? "text-destructive" : "text-muted-foreground")">@CopiesText(stats.Care)</p>
+                <p class="m-0 mt-1 text-sm text-muted-foreground">@CheckText(stats.Care)</p>
+            </div>
+            <WaxButton Class="shrink-0 whitespace-nowrap" Variant="WaxButtonVariant.Outlined" Disabled="@stats.Care.Checking" OnClick="CheckAsync">Check now</WaxButton>
+        </div>
+        @if (stats.Care.Damaged.Count > 0)
+        {
+            <WaxAlert Class="mt-4" Message="These files are damaged and have no good copy. Upload them again or delete them:">
+            <ul class="m-0 mt-2 max-h-64 list-none space-y-1 overflow-y-auto p-0 text-xs text-foreground">
+                @foreach (var file in stats.Care.Damaged)
+                {
+                    <li class="break-all font-mono">@file.Project: @file.Path</li>
+                }
+            </ul>
+            </WaxAlert>
+        }
+        @if (stats.Care.Checking)
+        {
+            <WaxProgressBar Class="mt-4 h-1.5" Indeterminate="true" aria-label="Checking for damage" />
+        }
+    </WaxCard>
+
+    <div class="mb-3 mt-8 flex items-center justify-between gap-4">
+        <div>
+            <h2 class="m-0 text-lg font-semibold">Space</h2>
+            @if (stats.Care.Balancing)
+            {
+                <p class="m-0 text-sm text-muted-foreground">Spreading files evenly: @stats.Care.BalancedFiles.ToString("N0") moved so far.</p>
+            }
+        </div>
+        @if (stats.Care.Balancing)
+        {
+            <WaxButton Class="shrink-0 whitespace-nowrap" Variant="WaxButtonVariant.Outlined" OnClick="() => TryAsync(() => Api.SetBalancingAsync(false))">Stop</WaxButton>
+        }
+        else if (stats.Drives.Count(d => d is { Healthy: true, Emptying: false }) > stats.Care.Copies)
+        {
+            <WaxButton Class="shrink-0 whitespace-nowrap" Variant="WaxButtonVariant.Outlined" OnClick="() => TryAsync(() => Api.SetBalancingAsync(true))">Spread files evenly</WaxButton>
+        }
+    </div>
+    <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+        @foreach (var drive in stats.Drives)
+        {
+            var used = drive.TotalBytes == 0 ? 0 : Meter.Of(drive.TotalBytes - drive.FreeBytes, drive.TotalBytes);
+            <WaxCard Variant="WaxCardVariant.Flat" Compact="true">
+                <div class="flex items-center gap-2">
+                    <LucideIcon Name="hard-drive" Size="18" ClassName="shrink-0 text-muted-foreground" />
+                    <span class="min-w-0 flex-1 truncate font-mono text-sm" title="@drive.Path">@drive.Path</span>
+                    <Badge Text="@(drive.Missing ? "Missing" : !drive.Healthy ? "Read-only" : drive.Removable ? "Empty" : drive.Emptying ? "Emptying" : "Healthy")"
+                           Color="@(!drive.Healthy ? Tone.Bad : drive.Emptying && !drive.Removable ? Tone.Busy : Tone.Good)" />
+                </div>
+                @if (drive.Missing)
+                {
+                    <p class="m-0 mt-3 text-sm text-muted-foreground">Its files are read from their other copies. Connect it and restart the server, or replace it as described in the README.</p>
+                    <p class="m-0 mt-2 text-sm text-muted-foreground">ID: <span class="break-all font-mono text-xs">@drive.Id</span></p>
+                }
+                else
+                {
+                    @if (drive.Error is not null)
+                    {
+                        <WaxAlert Class="mt-3" Message="@drive.Error" />
+                    }
+                    <p class="m-0 mt-4 text-2xl font-semibold">@Format.Bytes(drive.FreeBytes) <span class="text-sm font-normal text-muted-foreground">free of @Format.Bytes(drive.TotalBytes)</span></p>
+                    @if (used >= 90)
+                    {
+                        <p class="m-0 mt-1 flex items-center gap-1.5 text-sm text-destructive"><LucideIcon Name="triangle-alert" Size="14" ClassName="shrink-0" />Almost full</p>
+                    }
+                    <ShareBar Class="mt-4" Parts="PartsOf(drive)" />
+                    @if (drive.EmptyingProblem is not null)
+                    {
+                        <WaxAlert Class="mt-3" Message="@drive.EmptyingProblem" />
+                    }
+                    @if (drive.Emptying)
+                    {
+                        <p class="m-0 mt-3 text-sm text-muted-foreground">@EmptyingText(drive)</p>
+                        <WaxButton Class="mt-3" Variant="WaxButtonVariant.Outlined" OnClick="() => TryAsync(() => Api.SetEmptyingAsync(drive.Id, false))">Keep using it</WaxButton>
+                    }
+                    else if (stats.Drives.Count > stats.Care.Copies)
+                    {
+                        <WaxButton Class="mt-3" Variant="WaxButtonVariant.Outlined" OnClick="() => EmptyAsync(drive)">Empty this drive</WaxButton>
+                    }
+                }
+            </WaxCard>
+        }
+    </div>
+}
+else if (_error is null)
+{
+    <Working Class="mt-6" />
+}
+
+@code {
+    private async Task EmptyAsync(DriveInfo drive)
+    {
+        if (await Dialogs.ConfirmAsync(new WaxConfirmRequest
+            {
+                Title = "Empty this drive?",
+                Description = $"The files on {drive.Path} are moved to the other drives, and nothing new is stored on it. Then you can take it out. You can stop this at any time.",
+                ConfirmText = "Empty drive",
+            })) await TryAsync(() => Api.SetEmptyingAsync(drive.Id, true));
+    }
+
+    private static ShareBar.Part[] PartsOf(DriveInfo drive) =>
+    [
+        new("Small files", drive.SegmentBytes - drive.DeadBytes, "var(--part-1)"),
+        new("Large files", drive.LargeFileBytes, "var(--part-2)"),
+        new("Reclaimable", drive.DeadBytes, "var(--part-3)", "Deleted files, whose space is freed later"),
+        new("Everything else", Math.Max(0, drive.TotalBytes - drive.FreeBytes - drive.SegmentBytes - drive.LargeFileBytes), "var(--part-rest)", "Other programs and drives on the same disk"),
+        new("Free", drive.FreeBytes, "var(--part-free)"),
+    ];
+
+    private static string EmptyingText(DriveInfo drive) => drive switch
+    {
+        { Removable: true } => "Nothing on it is needed any more. To take it out, stop the server, remove it from Zefirin:Drives or put a new drive in its folder, and start again.",
+        { Files: 0, Uploads: > 0 } => $"All files are moved. {drive.Uploads:N0} unfinished uploads are still here until they are completed, canceled or expired.",
+        _ => $"{drive.Files:N0} files left to move. Don't take it out yet.",
+    };
+
+    private Task CheckAsync() => TryAsync(Api.StartCheckAsync);
+
+    private async Task TryAsync(Func<Task> action)
+    {
+        try
+        {
+            await action();
+            await LoadAsync();
+        }
+        catch (ZefirinException e)
+        {
+            Alerts.Error(e.Message);
+        }
+    }
+
+    private static string CopiesText(StorageCare care) => care switch
+    {
+        { Copies: 1 } => "Each file is on one drive only, so losing a drive loses its files.",
+        { MissingCopies: > 0 } => $"{care.MissingCopies:N0} files are on fewer than {care.Copies} working drives.",
+        _ => $"Every file is on {care.Copies} drives.",
+    };
+
+    private static string CheckText(StorageCare care)
+    {
+        var repaired = care.RepairedCopies > 0 ? $", {care.RepairedCopies:N0} damaged copies replaced" : "";
+        return care switch
+        {
+            { Checking: true } => $"Checking for damage: {care.CheckedFiles:N0} files so far{repaired}.",
+            { CheckFinished: { } finished } => $"Last checked {Format.Date(finished)} {Format.Zone}: {care.CheckedFiles:N0} files{repaired}.",
+            _ => "Not checked for damage yet.",
+        };
+    }
+}

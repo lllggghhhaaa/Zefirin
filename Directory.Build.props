@@ -1,0 +1,18 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <Version>0.1.0</Version>
+    <Authors>lllggghhhaaaa</Authors>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/lllggghhhaaa/Zefirin</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/lllggghhhaaa/Zefirin</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <!-- Only the client and the contracts are packages. -->
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+</Project>

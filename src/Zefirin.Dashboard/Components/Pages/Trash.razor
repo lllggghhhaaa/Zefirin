@@ -1,0 +1,121 @@
+@page "/projects/{Slug}/trash"
+@inject ZefirinClient Api
+@inject IWaxDialogService Dialogs
+@inject IWaxAlertService Alerts
+
+<PageTitle>Trash - @Slug - Zefirin</PageTitle>
+<ProjectHeader Slug="@Slug" Project="_project" />
+<ErrorNote Error="@_error" OnRetry="LoadAsync" />
+
+@if (_project is { Versions: null })
+{
+    <WaxAlert Class="mb-6" Severity="WaxAlertSeverity.Info" Message="Deleted files are not kept.">
+        <a href="@($"projects/{Slug}/settings")" class="font-medium text-primary underline">Turn that on in the settings</a>
+    </WaxAlert>
+}
+
+<Section Class="mt-0" Title="Trash" Description="@Description">
+<Action>
+    <WaxButton Class="shrink-0 whitespace-nowrap" Variant="WaxButtonVariant.DangerOutline" Disabled="@(_files is not { Count: > 0 })" OnClick="EmptyAsync"><Icon><LucideIcon Name="trash" Size="16" /></Icon><ChildContent>Empty trash</ChildContent></WaxButton>
+</Action>
+<ChildContent>
+<WaxDataTable Items="_files" Label="Deleted files" RowKey="f => f.Path" Loading="@(_files is null && _error is null)" MinWidth="44rem" MaxHeight="36rem">
+    <ChildContent>
+        <WaxDataColumn TItem="FileVersionInfo" Title="Path" SortBy="f => f.Path" Sortable="true"><span class="truncate" title="@context.Path">@context.Path</span></WaxDataColumn>
+        <WaxDataColumn TItem="FileVersionInfo" Title="Size" SortBy="f => f.Length" Align="WaxColumnAlign.End" Sortable="true" Width="7rem"><span class="font-mono">@Format.Bytes(context.Length)</span></WaxDataColumn>
+        <WaxDataColumn TItem="FileVersionInfo" Title="@($"Deleted ({Format.Zone})")" Value="@(f => f.Replaced is { } time ? Format.Date(time) : null)" Numeric="true" Sortable="true" Width="12.5rem" />
+        <WaxDataColumn TItem="FileVersionInfo" Title="Kept until" Value="@(f => f.Expires is { } time ? Format.Date(time) : "Soon removed")" Numeric="true" Width="12.5rem" />
+        <WaxDataColumn TItem="FileVersionInfo" Title="Actions" Align="WaxColumnAlign.Center" Width="7rem">
+            <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Restore {context.Path}")" OnClick="() => RestoreAsync(context)"><LucideIcon Name="rotate-ccw" Size="15" /></WaxIconButton>
+            <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Delete {context.Path} for good")" OnClick="() => PurgeAsync(context)"><LucideIcon Name="trash" Size="15" /></WaxIconButton>
+        </WaxDataColumn>
+    </ChildContent>
+    <EmptyContent><Empty Headline="The trash is empty" Detail="@(_project is { Versions: null } ? "" : "Files you delete show up here.")" /></EmptyContent>
+</WaxDataTable>
+</ChildContent>
+</Section>
+
+@if (_next is not null)
+{
+    <WaxButton Class="mt-4" Variant="WaxButtonVariant.Outlined" OnClick="LoadMoreAsync">Load more</WaxButton>
+}
+
+@code {
+    private ProjectInfo? _project;
+    private List<FileVersionInfo>? _files;
+    private string? _next;
+    private string? _error;
+
+    [Parameter] public string Slug { get; set; } = "";
+
+    private string Description => _project switch
+    {
+        { Versions: { } kept } => $"Deleted files can be restored for {kept.KeepDays} {(kept.KeepDays == 1 ? "day" : "days")}.",
+        _ => "Deleted files that can be restored.",
+    };
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            var page = await Api.TrashAsync(Slug);
+            (_project, _files, _next, _error) = (await Api.ProjectAsync(Slug), [.. page.Files], page.Next, null);
+        }
+        catch (ZefirinException e)
+        {
+            _error = e.Message;
+        }
+    }
+
+    private Task LoadMoreAsync() => TryAsync(async () =>
+    {
+        var page = await Api.TrashAsync(Slug, _next);
+        (_files, _next) = ([.. _files ?? [], .. page.Files], page.Next);
+    });
+
+    private async Task RestoreAsync(FileVersionInfo file)
+    {
+        await TryAsync(async () =>
+        {
+            await Api.RestoreAsync(Slug, file);
+            Alerts.Success($"{file.Path} is back.");
+        });
+        await LoadAsync();
+    }
+
+    private async Task PurgeAsync(FileVersionInfo file)
+    {
+        if (!await ConfirmAsync("Delete for good?", $"{file.Path} and all its older versions will be removed. This can't be undone.", "Delete for good")) return;
+        await TryAsync(async () => await Api.PurgeAsync(Slug, file.Path));
+        await LoadAsync();
+    }
+
+    private async Task EmptyAsync()
+    {
+        if (!await ConfirmAsync("Empty the trash?", "All deleted files of this project and their older versions will be removed. This can't be undone.", "Empty trash")) return;
+        await TryAsync(async () => await Api.EmptyTrashAsync(Slug));
+        await LoadAsync();
+    }
+
+    private async Task<bool> ConfirmAsync(string title, string description, string confirm) => await Dialogs.ConfirmAsync(new WaxConfirmRequest
+    {
+        Title = title,
+        Description = description,
+        ConfirmText = confirm,
+        Danger = true,
+    });
+
+    private async Task TryAsync(Func<Task> action)
+    {
+        try
+        {
+            await action();
+        }
+        catch (ZefirinException e)
+        {
+            Alerts.Error(e.Message);
+        }
+    }
+}

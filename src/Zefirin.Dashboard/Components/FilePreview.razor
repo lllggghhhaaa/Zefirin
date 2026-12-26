@@ -1,0 +1,149 @@
+@* Shows a file, and leads to the ones before and after it. *@
+@inject ZefirinClient Api
+
+<WaxDialog Open="File is not null" Title="@Name" CloseOnEscape="true" OnClosed="OnClosed">
+    <ChildContent>
+        @if (File is { } file)
+        {
+            <div class="file-preview" @onkeydown="OnKeyAsync">
+                <div class="flex min-h-48 items-center justify-center overflow-hidden rounded-xl bg-muted p-2" @key="file.Path">
+                    @if (_problem is not null)
+                    {
+                        <p class="m-0 p-4 text-center text-sm text-muted-foreground">@_problem</p>
+                    }
+                    else if (KindOf(file) is Kind.None)
+                    {
+                        <p class="m-0 p-4 text-center text-sm text-muted-foreground">There is no preview for this type of file.</p>
+                    }
+                    else if (_text is not null)
+                    {
+                        <pre class="m-0 max-h-[60vh] w-full overflow-auto whitespace-pre-wrap break-words p-2 text-left font-mono text-xs" tabindex="0">@_text</pre>
+                    }
+                    else if (_url is null)
+                    {
+                        <Working Class="w-40" />
+                    }
+                    else if (KindOf(file) is Kind.Image)
+                    {
+                        <img src="@_url" alt="@file.Path" class="max-h-[60vh] max-w-full rounded-lg object-contain" @onerror="ImageFailed" />
+                    }
+                    else if (KindOf(file) is Kind.Video)
+                    {
+                        <video src="@_url" controls preload="metadata" class="max-h-[60vh] max-w-full rounded-lg" @onerror="@(() => _problem = "The browser can't play this video.")"></video>
+                    }
+                    else
+                    {
+                        <audio src="@_url" controls preload="metadata" class="w-full" @onerror="@(() => _problem = "The browser can't play this file.")"></audio>
+                    }
+                </div>
+                @if (_cut)
+                {
+                    <p class="m-0 mt-2 text-xs text-muted-foreground">Only the first @Format.Bytes(TextLimit) are shown.</p>
+                }
+                <p class="m-0 mt-3 break-all text-sm text-muted-foreground">@file.ContentType, @Format.Bytes(file.Length), @Format.Date(file.Modified) @Format.Zone</p>
+                <div class="mt-4 flex flex-wrap items-center gap-1">
+                    <WaxIconButton Title="Previous file" Disabled="@(!HasPrevious)" OnClick="() => OnStep.InvokeAsync(-1)"><LucideIcon Name="chevron-left" Size="18" /></WaxIconButton>
+                    <WaxIconButton Title="Next file" Disabled="@(!HasNext)" OnClick="() => OnStep.InvokeAsync(1)"><LucideIcon Name="chevron-right" Size="18" /></WaxIconButton>
+                    <span class="flex-1"></span>
+                    <WaxIconButton Title="Open in a new tab" OnClick="() => OnOpen.InvokeAsync(file)"><LucideIcon Name="external-link" Size="16" /></WaxIconButton>
+                    <WaxIconButton Title="Share" OnClick="() => OnShare.InvokeAsync(file)"><LucideIcon Name="link" Size="16" /></WaxIconButton>
+                    <WaxIconButton Title="Download" OnClick="() => OnDownload.InvokeAsync(file)"><LucideIcon Name="download" Size="16" /></WaxIconButton>
+                    <WaxButton Size="WaxButtonSize.Small" Variant="WaxButtonVariant.Outlined" OnClick="OnClosed">Close</WaxButton>
+                </div>
+            </div>
+        }
+    </ChildContent>
+    <FooterContent></FooterContent>
+</WaxDialog>
+
+@code {
+    private const int TextLimit = 64 * 1024;
+    private const int PreviewFrom = 512 * 1024;
+
+    private enum Kind { None, Image, Video, Audio, Text }
+
+    private FileInfo? _shown;
+    private string? _url;
+    private string? _original;
+    private string? _text;
+    private bool _cut;
+    private string? _problem;
+
+    [Parameter, EditorRequired] public string Slug { get; set; } = "";
+
+    /// <summary>Null closes it.</summary>
+    [Parameter] public FileInfo? File { get; set; }
+
+    [Parameter] public bool HasPrevious { get; set; }
+
+    [Parameter] public bool HasNext { get; set; }
+
+    /// <summary>1 for the next file, -1 for the one before.</summary>
+    [Parameter] public EventCallback<int> OnStep { get; set; }
+
+    [Parameter] public EventCallback<FileInfo> OnOpen { get; set; }
+
+    [Parameter] public EventCallback<FileInfo> OnShare { get; set; }
+
+    [Parameter] public EventCallback<FileInfo> OnDownload { get; set; }
+
+    [Parameter] public EventCallback OnClosed { get; set; }
+
+    private string Name => File is null ? "" : File.Path[(File.Path.LastIndexOf('/') + 1)..];
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (ReferenceEquals(File, _shown)) return;
+        (_shown, _url, _text, _cut, _problem) = (File, null, null, false, null);
+        if (File is not { } file || KindOf(file) is Kind.None) return;
+        try
+        {
+            if (KindOf(file) is Kind.Text)
+            {
+                var text = file.Length == 0 ? "" : await Api.ReadTextAsync(Slug, file, TextLimit);
+                if (ReferenceEquals(file, _shown)) (_text, _cut) = (text, file.Length > TextLimit);
+            }
+            else
+            {
+                var url = (await Api.SignAsync(Slug, new SignRequest("GET", file.Path, 3600))).Url;
+                // Large photos are shown smaller, which is much less to load. Others are quick as they are.
+                if (ReferenceEquals(file, _shown)) (_original, _url) = (url, KindOf(file) is Kind.Image && file.Length > PreviewFrom && !file.ContentType.StartsWith("image/svg", StringComparison.OrdinalIgnoreCase) ? url + "&preset=_preview" : url);
+            }
+        }
+        catch (ZefirinException e)
+        {
+            if (ReferenceEquals(file, _shown)) _problem = e.Message;
+        }
+    }
+
+    private void ImageFailed()
+    {
+        // Perhaps the server can't make it smaller but the browser can show it.
+        if (_url != _original) _url = _original;
+        else _problem = "The browser can't show this image.";
+    }
+
+    // In a video or audio player the arrows move within it.
+    private Task OnKeyAsync(KeyboardEventArgs e) => (e.Key, File is { } file ? KindOf(file) : Kind.None) switch
+    {
+        (_, Kind.Video or Kind.Audio) => Task.CompletedTask,
+        ("ArrowLeft", _) when HasPrevious => OnStep.InvokeAsync(-1),
+        ("ArrowRight", _) when HasNext => OnStep.InvokeAsync(1),
+        _ => Task.CompletedTask,
+    };
+
+    private static Kind KindOf(FileInfo file)
+    {
+        var type = file.ContentType.Split(';')[0].Trim().ToLowerInvariant();
+        return type.Split('/')[0] switch
+        {
+            "image" => Kind.Image,
+            "video" => Kind.Video,
+            "audio" => Kind.Audio,
+            "text" => Kind.Text,
+            _ when type is "application/json" or "application/xml" or "application/javascript" or "application/yaml" or "application/x-yaml" or "application/toml" or "application/sql"
+                || type.EndsWith("+json", StringComparison.Ordinal) || type.EndsWith("+xml", StringComparison.Ordinal) => Kind.Text,
+            _ => Kind.None,
+        };
+    }
+}

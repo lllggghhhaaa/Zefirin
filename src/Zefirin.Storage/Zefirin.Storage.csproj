@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsAotCompatible>true</IsAotCompatible>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks><!-- For LibraryImport. -->
+  </PropertyGroup>
+  <ItemGroup><InternalsVisibleTo Include="Zefirin.Tests" /></ItemGroup>
+</Project>

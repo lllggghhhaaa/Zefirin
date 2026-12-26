@@ -1,0 +1,74 @@
+/* For parts of a whole. Checked to be told apart by people who are color-blind, which the colors of the charts can't all be. */
+:root {
+    --part-1: #C4522A;
+    --part-2: #2A8FB0;
+    --part-3: #E0A010;
+    --part-4: #7048B8;
+    --part-rest: color-mix(in srgb, var(--foreground) 45%, var(--card));
+    --part-free: color-mix(in srgb, var(--foreground) 12%, var(--card));
+}
+
+.theme-dark {
+    --part-1: #D9502E;
+    --part-2: #3FA0C6;
+    --part-3: #B49A18;
+    --part-4: #9468D8;
+}
+
+#blazor-error-ui {
+    display: none;
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 1000;
+    padding: 0.75rem 1.25rem;
+    background: var(--card);
+    border-top: 1px solid var(--border);
+}
+
+/* Focused after navigation for screen readers; not something to interact with. */
+h1:focus {
+    outline: none;
+}
+
+/* WaxUI takes the text color, which is light in the dark theme and makes the page brighter behind a dialog. */
+dialog.wax-dialog::backdrop {
+    background: rgb(0 0 0 / 0.5);
+}
+
+/* Shown while the app is downloaded; late, so that it doesn't flash when it comes from the cache. */
+.loading {
+    padding: 2rem;
+    opacity: 0;
+    animation: loading 0s 0.6s forwards;
+}
+
+@keyframes loading {
+    to { opacity: 0.7; }
+}
+
+/* More room for pictures and text than other dialogs need. */
+dialog.wax-dialog:has(.file-preview) {
+    width: min(52rem, calc(100vw - 2rem));
+    max-height: calc(100vh - 2rem);
+}
+
+/* While files are dragged over a page that takes them. */
+body.dropping::after {
+    content: "Drop files to upload them to this folder";
+    position: fixed;
+    inset: 0.75rem;
+    z-index: 60;
+    display: grid;
+    place-items: center;
+    border: 2px dashed var(--primary);
+    border-radius: 1.5rem;
+    background: color-mix(in srgb, var(--card) 85%, transparent);
+    font-weight: 600;
+    pointer-events: none;
+}
+
+/* JSON lines up only if all characters are equally wide. */
+.config textarea { font-family: "JetBrains Mono", "Courier New", monospace; font-size: 0.8125rem; line-height: 1.5; }
+
+/* Browsers draw it in blue. */
+input[type="search"]::-webkit-search-cancel-button { filter: grayscale(1); }

@@ -1,0 +1,676 @@
+@page "/projects/{Slug}/transfers"
+@implements IDisposable
+@inject ZefirinClient Api
+@inject IWaxDialogService Dialogs
+@inject IWaxAlertService Alerts
+
+<PageTitle>Transfers - @Slug - Zefirin</PageTitle>
+<ProjectHeader Slug="@Slug" Project="_project" />
+<ErrorNote Error="@_error" OnRetry="LoadAsync" />
+
+@if (_connections is { Count: 0 })
+{
+    <WaxAlert Class="mb-6" Severity="WaxAlertSeverity.Info" Icon="plug" Message="@(_admin ? "Transfers, backups, an origin and cold storage need a connection to another storage first." : "Transfers, backups, an origin and cold storage need a connection to another storage first. Only the server's admin key can make one.")">
+        @if (_admin)
+        {
+            <WaxButton Class="mt-3" Size="WaxButtonSize.Small" OnClick="() => EditConnection(null)">New connection</WaxButton>
+        }
+    </WaxAlert>
+}
+
+<PageTabs Label="Transfers" Tabs="@([("transfers", new(Running > 0 ? $"Transfers ({Running:N0} running)" : "Transfers", TransferList, "arrow-left-right")), ("backups", new("Backups", BackupList, "archive")), ("places", new("Origin and cold storage", Places, "snowflake")), ("connections", new("Connections", ConnectionList, "plug"))])" />
+
+<WaxDialog Open="_editingCold" Title="Cold storage" ConfirmText="Save" Error="@_dialogError" CloseOnEscape="true" OnConfirm="SaveColdAsync" OnClosed="() => _editingCold = false">
+    <div class="space-y-4">
+        <WaxSelect TValue="string" Label="Connection" @bind-Value="_connection" Options="@([.. (_connections ?? []).Select(c => new WaxSelectOptionItem(c.Name, c.Name, description: c.Settings.Place))])" />
+        <WaxTextField Label="Days since a file was stored" @bind-Value="_afterDays" Type="number" />
+        <WaxTextField Label="Smallest file in KB" @bind-Value="_minKilobytes" Type="number" Helper="Smaller ones stay here" />
+        <WaxTextField Label="Only paths starting with" @bind-Value="_from" Placeholder="Everything" />
+        <WaxTextField Label="Put them under" @bind-Value="_to" Placeholder="At the top" Helper="The connection then has the only copy of these files. Don't change or delete them there." />
+    </div>
+</WaxDialog>
+
+<WaxDialog Open="_editingOrigin" Title="Origin" ConfirmText="Save" Error="@_dialogError" CloseOnEscape="true" OnConfirm="SaveOriginAsync" OnClosed="() => _editingOrigin = false">
+    <div class="space-y-4">
+        <WaxSelect TValue="string" Label="Connection" @bind-Value="_connection" Options="@([.. (_connections ?? []).Select(c => new WaxSelectOptionItem(c.Name, c.Name, description: c.Settings.Place))])" />
+        <WaxTextField Label="Only paths starting with" @bind-Value="_from" Placeholder="Everything" />
+        <WaxTextField Label="Where they are there" @bind-Value="_to" Placeholder="At the top" Helper="Takes the place of the start given above, e.g. old-site/" />
+    </div>
+</WaxDialog>
+
+<WaxDialog Open="_starting" Title="New transfer" ConfirmText="Start" Error="@_dialogError" CloseOnEscape="true" OnConfirm="StartAsync" OnClosed="() => _starting = false">
+    <div class="space-y-4">
+        <fieldset class="m-0 border-0 p-0">
+            <legend class="mb-3 p-0 text-sm font-medium">Direction</legend>
+            <WaxRadio @bind-Value="_kind" Options="Kinds" aria-label="Direction" />
+        </fieldset>
+        <WaxSelect TValue="string" Label="Connection" @bind-Value="_connection" Options="@([.. (_connections ?? []).Select(c => new WaxSelectOptionItem(c.Name, c.Name, description: c.Settings.Place))])" />
+        <WaxTextField Label="Only paths starting with" @bind-Value="_from" Placeholder="Everything" />
+        <WaxTextField Label="Put them under" @bind-Value="_to" Placeholder="The same place" Helper="Takes the place of the start given above, e.g. backup/" />
+        <WaxSelect TValue="string" Label="Files that exist already" @bind-Value="_existing" Options="ExistingOptions" />
+    </div>
+</WaxDialog>
+
+<WaxDialog Open="_editingBackup" Title="@(_backupExists ? $"Edit {_name}" : "New backup")" Description="@(_backupExists ? "" : "The first one starts right away.")" ConfirmText="Save" Error="@_dialogError" CloseOnEscape="true"
+           OnConfirm="SaveBackupAsync" OnClosed="() => _editingBackup = false">
+    <div class="space-y-4">
+        @if (!_backupExists)
+        {
+            <WaxTextField Label="Name" @bind-Value="_name" Placeholder="e.g. nightly" />
+        }
+        <WaxSelect TValue="string" Label="Connection" @bind-Value="_connection" Options="@([.. (_connections ?? []).Select(c => new WaxSelectOptionItem(c.Name, c.Name, description: c.Settings.Place))])" />
+        <WaxTextField Label="Only paths starting with" @bind-Value="_from" Placeholder="Everything" />
+        <WaxTextField Label="Put them under" @bind-Value="_to" Placeholder="The same place" Helper="Takes the place of the start given above, e.g. backup/" />
+        <WaxSelect TValue="string" Label="How often" @bind-Value="_interval" Options="Intervals" />
+        @if (_interval == nameof(BackupInterval.Weekly))
+        {
+            <WaxSelect TValue="string" Label="Day" @bind-Value="_day" Options="Days" />
+        }
+        @if (_interval != nameof(BackupInterval.Hourly))
+        {
+            <WaxSelect TValue="string" Label="Time (UTC)" @bind-Value="_hour" Options="Hours" />
+        }
+    </div>
+</WaxDialog>
+
+<WaxDialog Open="_editing" Title="@(_connectionExists ? $"Edit {_name}" : "New connection")" ConfirmText="Save" Error="@_dialogError" CloseOnEscape="true"
+           OnConfirm="SaveConnectionAsync" OnClosed="CloseConnection">
+    <div class="space-y-4">
+        @if (!_connectionExists)
+        {
+            <WaxTextField Label="Name" @bind-Value="_name" Placeholder="e.g. backup" />
+        }
+        <WaxSelect TValue="string" Label="Type" @bind-Value="_type" Options="ConnectionTypes" />
+        @if (_type == "azure")
+        {
+            <div class="grid grid-cols-2 gap-4">
+                <WaxTextField Label="Storage account" @bind-Value="_account" />
+                <WaxTextField Label="Container" @bind-Value="_bucket" />
+            </div>
+            <WaxTextField Label="Access key" @bind-Value="_secret" Type="password" Autocomplete="new-password" Placeholder="@(_connectionExists ? "Unchanged" : "")" />
+            <WaxTextField Label="Endpoint" @bind-Value="_endpoint" Placeholder="@($"https://{(_account.Trim() is { Length: > 0 } a ? a : "account")}.blob.core.windows.net")" Helper="Only if it is another one" />
+        }
+        else if (_type == "google")
+        {
+            <WaxTextField Label="Bucket" @bind-Value="_bucket" />
+            <WaxTextField Label="Access key" @bind-Value="_keyId" Autocomplete="off" Helper="An HMAC key, from the Interoperability tab of Cloud Storage's settings" />
+            <WaxTextField Label="Secret" @bind-Value="_secret" Type="password" Autocomplete="new-password" Placeholder="@(_connectionExists ? "Unchanged" : "")" />
+        }
+        else if (_type == "sftp")
+        {
+            <div class="grid grid-cols-[1fr_6rem] gap-4">
+                <WaxTextField Label="Host" @bind-Value="_endpoint" Placeholder="nas.example.com" />
+                <WaxTextField Label="Port" @bind-Value="_port" Type="number" />
+            </div>
+            <WaxTextField Label="User" @bind-Value="_account" Autocomplete="off" />
+            <WaxTextField Label="Password" @bind-Value="_secret" Type="password" Autocomplete="new-password" Placeholder="@(_connectionExists ? "Unchanged" : "")" />
+            <WaxTextArea Label="Or private key" @bind-Value="_privateKey" Placeholder="@(_connectionExists ? "Unchanged" : "-----BEGIN OPENSSH PRIVATE KEY-----")" />
+            <WaxTextField Label="Folder" @bind-Value="_bucket" Placeholder="The user's own folder" />
+            <WaxTextField Label="Fingerprint of the server's key" @bind-Value="_fingerprint" Placeholder="SHA256:…" Helper="Leave it empty and save: the server's fingerprint is shown then, to compare and enter here." />
+        }
+        else
+        {
+        <WaxTextField Label="Endpoint" @bind-Value="_endpoint" Placeholder="https://s3.eu-central-1.amazonaws.com" />
+        <div class="grid grid-cols-2 gap-4">
+            <WaxTextField Label="Region" @bind-Value="_region" />
+            <WaxTextField Label="Bucket" @bind-Value="_bucket" />
+        </div>
+        <WaxTextField Label="Access key ID" @bind-Value="_keyId" Autocomplete="off" />
+        <WaxTextField Label="Secret access key" @bind-Value="_secret" Type="password" Autocomplete="new-password" Placeholder="@(_connectionExists ? "Unchanged" : "")" />
+        <WaxSettingRow @bind-Value="_pathStyle" Title="Bucket name in the path" Description="Works with most services." />
+        }
+    </div>
+</WaxDialog>
+
+<WaxDialog Open="Shown is not null" Title="@(Shown is null ? "" : StateText(Shown))" Description="@(Shown is null ? "" : Describe(Shown))" CancelText="Close" CloseOnEscape="true"
+           OnClosed="() => _shown = null">
+    @if (Shown is { } t)
+    {
+        <p class="m-0 text-sm">@($"{t.Copied:N0} copied, {t.Skipped:N0} already there, {t.Failed:N0} failed.")</p>
+        @if (t.Error is not null)
+        {
+            <WaxAlert Class="mt-3" Message="@t.Error" />
+        }
+        @if (t.Failures.Count > 0)
+        {
+            <ul class="m-0 mt-3 max-h-64 list-none space-y-2 overflow-y-auto rounded-xl bg-muted p-3 text-xs">
+                @foreach (var failure in t.Failures)
+                {
+                    <li><span class="break-all font-mono">@failure.Path</span><br />@failure.Reason</li>
+                }
+            </ul>
+        }
+    }
+</WaxDialog>
+
+@code {
+    private int Running => _transfers?.Count(t => t.Finished is null) ?? 0;
+
+    private RenderFragment TransferList => @<text>
+        <Section Title="Transfers" Description="Copy files from or to another storage. This runs on the server, so you can close the page.">
+            <Action>
+                <WaxButton Class="shrink-0 whitespace-nowrap" Disabled="@(_connections is not { Count: > 0 })" OnClick="OpenTransfer">
+                    <Icon><LucideIcon Name="plus" Size="16" /></Icon><ChildContent>New transfer</ChildContent>
+                </WaxButton>
+            </Action>
+            <ChildContent>
+                <WaxDataTable Items="_transfers" Label="Transfers" RowKey="t => t.Id" Loading="@(_transfers is null && _error is null)" MinWidth="50rem" MaxHeight="none" OnRowClick="@((TransferInfo t) => _shown = t.Id)">
+                    <ChildContent>
+                        <WaxDataColumn TItem="TransferInfo" Title="What" Context="transfer">
+                            <span class="flex items-center gap-2.5">
+                                <LucideIcon Name="@(transfer.Backup is not null ? "archive" : transfer.Kind == TransferKind.Import ? "download" : "upload")" Size="16" ClassName="shrink-0 text-muted-foreground" />
+                                <span class="min-w-0 truncate" title="@Describe(transfer)">@Describe(transfer)</span>
+                            </span>
+                        </WaxDataColumn>
+                        <WaxDataColumn TItem="TransferInfo" Title="State" Width="9rem" Context="transfer">
+                            <Badge Text="@StateText(transfer)" Color="StateColor(transfer)" Reason="@transfer.Error" />
+                            @if (transfer.State == TransferState.Running)
+                            {
+                                <WaxProgressBar Class="mt-1 h-1" Indeterminate="true" aria-label="Running" />
+                            }
+                        </WaxDataColumn>
+                        <WaxDataColumn TItem="TransferInfo" Title="Copied" Value="@(t => $"{t.Copied:N0} ({Format.Bytes(t.Bytes)})")" Align="WaxColumnAlign.End" Width="10rem" />
+                        <WaxDataColumn TItem="TransferInfo" Title="@($"Started ({Format.Zone})")" Value="t => Format.Date(t.Created)" Numeric="true" Width="12.5rem" />
+                        <WaxDataColumn TItem="TransferInfo" Title="Actions" StopRowClick="true" Align="WaxColumnAlign.Center" Width="6rem" Context="transfer">
+                            @if (transfer.Finished is null)
+                            {
+                                <WaxIconButton Size="WaxIconButtonSize.Small" Title="Stop this transfer" OnClick="() => CancelAsync(transfer)"><LucideIcon Name="x" Size="15" /></WaxIconButton>
+                            }
+                        </WaxDataColumn>
+                    </ChildContent>
+                    <EmptyContent><Empty Headline="No transfers yet" Detail="Imports, exports and runs of backups show up here." /></EmptyContent>
+                </WaxDataTable>
+            </ChildContent>
+        </Section>
+    </text>;
+
+    private RenderFragment BackupList => @<text>
+        <Section Title="Backups" Description="Copy new and changed files to another storage by themselves. Files deleted here stay there.">
+            <Action><WaxButton Class="shrink-0 whitespace-nowrap" Disabled="@(_connections is not { Count: > 0 })" OnClick="() => EditBackup(null)"><Icon><LucideIcon Name="plus" Size="16" /></Icon><ChildContent>New backup</ChildContent></WaxButton></Action>
+            <ChildContent>
+                <WaxDataTable Items="_backups" Label="Backups" RowKey="b => b.Name" Loading="@(_backups is null && _error is null)" MinWidth="58rem" MaxHeight="none">
+                    <ChildContent>
+                        <WaxDataColumn TItem="BackupInfo" Title="Name" Value="b => b.Name" />
+                        <WaxDataColumn TItem="BackupInfo" Title="To" Value="@(b => $"{b.Settings.Connection}:{b.Settings.To}")" />
+                        <WaxDataColumn TItem="BackupInfo" Title="When (UTC)" Value="b => When(b.Settings)" Width="12.5rem" />
+                        <WaxDataColumn TItem="BackupInfo" Title="Last run" Width="8rem" Context="backup">
+                            @if (backup.Last is { } last)
+                            {
+                                <Badge Text="@StateText(last)" Color="StateColor(last)" Reason="@last.Error" />
+                            }
+                            else
+                            {
+                                <span class="text-muted-foreground">–</span>
+                            }
+                        </WaxDataColumn>
+                        <WaxDataColumn TItem="BackupInfo" Title="Last complete" Value="@(b => b.LastCompleted is { } time ? Format.Date(time) : "Never")" Width="10rem" />
+                        <WaxDataColumn TItem="BackupInfo" Title="Next" Value="@(b => b.Next is not { } next ? "Running" : next <= DateTimeOffset.UtcNow ? "Now" : Format.Date(next))" Width="10rem" />
+                        <WaxDataColumn TItem="BackupInfo" Title="Actions" Align="WaxColumnAlign.Center" Width="8.5rem" Context="backup">
+                            <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Run {backup.Name} now")" Disabled="@(backup.Next is null)" OnClick="() => RunBackupAsync(backup.Name)"><LucideIcon Name="play" Size="15" /></WaxIconButton>
+                            <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Edit {backup.Name}")" OnClick="() => EditBackup(backup)"><LucideIcon Name="pencil" Size="15" /></WaxIconButton>
+                            <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Delete {backup.Name}")" OnClick="() => DeleteBackupAsync(backup)"><LucideIcon Name="trash" Size="15" /></WaxIconButton>
+                        </WaxDataColumn>
+                    </ChildContent>
+                    <EmptyContent><Empty Headline="No backups yet" Detail="A backup runs every hour, day or week." /></EmptyContent>
+                </WaxDataTable>
+            </ChildContent>
+        </Section>
+    </text>;
+
+    private RenderFragment ConnectionList => @<text>
+        <Section Title="Connections" Description="@($"Other storage this project can copy from and to.{(_admin ? "" : " Only the server's admin key can change them.")}")">
+            <Action>
+                @if (_admin)
+                {
+                    <WaxButton Class="shrink-0 whitespace-nowrap" OnClick="() => EditConnection(null)"><Icon><LucideIcon Name="plus" Size="16" /></Icon><ChildContent>New connection</ChildContent></WaxButton>
+                }
+            </Action>
+            <ChildContent>
+                <WaxDataTable Items="_connections" Label="Connections" RowKey="c => c.Name" Loading="@(_connections is null && _error is null)" MinWidth="40rem" MaxHeight="none">
+                    <ChildContent>
+                        <WaxDataColumn TItem="ProjectConnection" Title="Name" Value="c => c.Name" />
+                        <WaxDataColumn TItem="ProjectConnection" Title="Type" Width="9rem" Context="connection"><Badge Text="@TypeName(connection.Settings)" Color="Tone.Quiet" /></WaxDataColumn>
+                        <WaxDataColumn TItem="ProjectConnection" Title="Place" Value="c => c.Settings.Place" />
+                        <WaxDataColumn TItem="ProjectConnection" Title="Actions" Align="WaxColumnAlign.Center" Width="8.5rem" Context="connection">
+                            <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Test {connection.Name}")" OnClick="() => TestAsync(connection.Name)"><LucideIcon Name="plug" Size="15" /></WaxIconButton>
+                            @if (_admin)
+                            {
+                                <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Edit {connection.Name}")" OnClick="() => EditConnection(connection)"><LucideIcon Name="pencil" Size="15" /></WaxIconButton>
+                                <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Delete {connection.Name}")" OnClick="() => DeleteAsync(connection)"><LucideIcon Name="trash" Size="15" /></WaxIconButton>
+                            }
+                        </WaxDataColumn>
+                    </ChildContent>
+                    <EmptyContent><Empty Headline="No connections yet" Detail="S3, Azure, Google Cloud Storage or a folder on another server." /></EmptyContent>
+                </WaxDataTable>
+            </ChildContent>
+        </Section>
+    </text>;
+
+    private RenderFragment Places => @<text>
+        <Section Title="Origin" Description="Files this project doesn't have are fetched from a connection when someone asks for them, and then stay here." Framed="true">
+            <Action><WaxButton Class="shrink-0 whitespace-nowrap" Variant="WaxButtonVariant.Outlined" Disabled="@(_connections is not { Count: > 0 })" OnClick="EditOrigin">@(_project?.Origin is null ? "Set origin" : "Edit origin")</WaxButton></Action>
+            <ChildContent>
+                <div class="flex items-center justify-between gap-4">
+                    @if (_project?.Origin is { } origin)
+                    {
+                        <span class="break-all text-sm">@(origin.Prefix is { Length: > 0 } start ? start : "All files") from @(origin.From is { Length: > 0 } place ? $"{origin.Connection}:{place}" : origin.Connection)</span>
+                        <WaxIconButton Size="WaxIconButtonSize.Small" Title="Remove the origin" OnClick="DeleteOriginAsync"><LucideIcon Name="trash" Size="15" /></WaxIconButton>
+                    }
+                    else
+                    {
+                        <span class="text-sm text-muted-foreground">No origin.</span>
+                    }
+                </div>
+            </ChildContent>
+        </Section>
+
+        <Section Title="Cold storage" Description="Files that haven't changed for long move to a connection, which frees space here. They are fetched when someone reads them." Framed="true">
+            <Action><WaxButton Class="shrink-0 whitespace-nowrap" Variant="WaxButtonVariant.Outlined" Disabled="@(_connections is not { Count: > 0 })" OnClick="EditCold">@(_project?.Cold?.Settings is null ? "Set up" : "Edit")</WaxButton></Action>
+            <ChildContent>
+                <div class="flex items-center justify-between gap-4">
+                    @if (_project?.Cold is { } cold)
+                    {
+                        <div class="min-w-0 flex-1 space-y-1 text-sm">
+                            <p class="m-0 break-all">@(cold.Settings is { } c ? $"{(c.Prefix is { Length: > 0 } p ? p : "All files")} to {(c.To is { Length: > 0 } to ? $"{c.Connection}:{to}" : c.Connection)} after {c.AfterDays:N0} days" : "Turned off. The files are coming back.")</p>
+                            <p class="m-0 text-muted-foreground">@($"{cold.Files:N0} files with {Format.Bytes(cold.Bytes)} are there now.")</p>
+                            @if (cold.Problem is not null)
+                            {
+                                <WaxAlert Class="mt-3" Message="@cold.Problem" />
+                            }
+                        </div>
+                        @if (cold.Settings is not null)
+                        {
+                            <WaxIconButton Size="WaxIconButtonSize.Small" Title="Turn cold storage off" OnClick="DeleteColdAsync"><LucideIcon Name="trash" Size="15" /></WaxIconButton>
+                        }
+                    }
+                    else
+                    {
+                        <span class="text-sm text-muted-foreground">Everything is kept here.</span>
+                    }
+                </div>
+            </ChildContent>
+        </Section>
+    </text>;
+
+    private static readonly WaxSelectOptionItem[] ConnectionTypes =
+        [new("s3", "S3", description: "Amazon S3 and all that work like it"), new("azure", "Azure Blob Storage"), new("google", "Google Cloud Storage"), new("sftp", "SFTP", description: "A folder on another server")];
+
+    private static readonly List<WaxRadio.RadioOption> Kinds =
+        [new("Import", nameof(TransferKind.Import), "From the connection to this project"), new("Export", nameof(TransferKind.Export), "From this project to the connection")];
+
+    private static readonly WaxSelectOptionItem[] ExistingOptions =
+    [
+        new(nameof(ExistingFiles.Update), "Copy if changed"),
+        new(nameof(ExistingFiles.Skip), "Skip"),
+        new(nameof(ExistingFiles.Replace), "Replace"),
+    ];
+
+    private static readonly WaxSelectOptionItem[] Intervals =
+        [new(nameof(BackupInterval.Hourly), "Every hour"), new(nameof(BackupInterval.Daily), "Every day"), new(nameof(BackupInterval.Weekly), "Every week")];
+
+    private static readonly WaxSelectOptionItem[] Days = [.. Enumerable.Range(1, 7).Select(d => ((DayOfWeek)(d % 7)).ToString()).Select(d => new WaxSelectOptionItem(d, d))];
+
+    private static readonly WaxSelectOptionItem[] Hours = [.. Enumerable.Range(0, 24).Select(h => new WaxSelectOptionItem($"{h}", $"{h:00}:00 UTC"))];
+
+    private readonly CancellationTokenSource _leaving = new();
+    private ProjectInfo? _project;
+    private IReadOnlyList<TransferInfo>? _transfers;
+    private IReadOnlyList<ProjectConnection>? _connections;
+    private IReadOnlyList<BackupInfo>? _backups;
+    private bool _editingBackup;
+    private bool _backupExists;
+    private string _interval = nameof(BackupInterval.Daily);
+    private string _day = nameof(DayOfWeek.Sunday);
+    private string _hour = "2";
+    private Guid? _shown;
+    private string? _error;
+    private string? _dialogError;
+    private bool _admin;
+    private bool _starting;
+    private string _kind = nameof(TransferKind.Import);
+    private string _connection = "";
+    private string _from = "";
+    private string _to = "";
+    private string _existing = nameof(ExistingFiles.Update);
+    private bool _editing;
+    private bool _connectionExists;
+    private string _name = "";
+    private string _type = "s3";
+    private string _account = "";
+    private const string GoogleEndpoint = "https://storage.googleapis.com";
+
+    private bool _editingOrigin;
+    private bool _editingCold;
+    private string _afterDays = "";
+    private string _minKilobytes = "";
+    private string _port = "22";
+    private string _privateKey = "";
+    private string _fingerprint = "";
+    private string _endpoint = "";
+    private string _region = "";
+    private string _bucket = "";
+    private string _keyId = "";
+    private string _secret = "";
+    private bool _pathStyle = true;
+
+    [Parameter] public string Slug { get; set; } = "";
+
+    [CascadingParameter] private Task<AuthenticationState> Authentication { get; set; } = null!;
+
+    private TransferInfo? Shown => _transfers?.FirstOrDefault(t => t.Id == _shown);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _admin = (await Authentication).User.HasClaim(c => c.Type == ZefirinClient.AdminClaim);
+        await LoadAsync();
+    }
+
+    protected override void OnAfterRender(bool firstRender)
+    {
+        if (firstRender) _ = WatchAsync();
+    }
+
+    private async Task WatchAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+        try
+        {
+            for (var tick = 1; await timer.WaitForNextTickAsync(_leaving.Token); tick++)
+            {
+                // Backups start by themselves, so look now and then even if nothing is running.
+                if (_transfers?.Any(t => t.Finished is null) != true && (tick % 5 != 0 || _backups is not { Count: > 0 })) continue;
+                await InvokeAsync(async () =>
+                {
+                    await LoadAsync();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException)
+        {
+            // The page was left.
+        }
+    }
+
+    public void Dispose()
+    {
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            _project = await Api.ProjectAsync(Slug);
+            _connections = await Api.ConnectionsAsync(Slug);
+            _transfers = await Api.TransfersAsync(Slug);
+            _backups = await Api.BackupsAsync(Slug);
+            _error = null;
+        }
+        catch (ZefirinException e)
+        {
+            _error = e.Message;
+        }
+    }
+
+    private static string Describe(TransferInfo t)
+    {
+        var bucket = $"{t.Connection}:{(t.Kind == TransferKind.Import ? t.From : t.To)}";
+        var project = (t.Kind == TransferKind.Import ? t.To : t.From) is { Length: > 0 } path ? path : "this project";
+        var text = t.Kind == TransferKind.Import ? $"{bucket} → {project}" : $"{project} → {bucket}";
+        return t.Backup is null ? text : $"Backup {t.Backup}: {text}";
+    }
+
+    private static string When(BackupSettings b) => b.Interval switch
+    {
+        BackupInterval.Hourly => "Every hour",
+        BackupInterval.Daily => $"Every day, {b.Hour:00}:00",
+        _ => $"{b.Day}, {b.Hour:00}:00",
+    };
+
+    private void EditBackup(BackupInfo? b)
+    {
+        (_editingBackup, _dialogError, _backupExists, _name) = (true, null, b is not null, b?.Name ?? "");
+        (_connection, _from, _to) = (b?.Settings.Connection ?? _connections![0].Name, b?.Settings.From ?? "", b?.Settings.To ?? "");
+        (_interval, _day, _hour) = ((b?.Settings.Interval ?? BackupInterval.Daily).ToString(), (b?.Settings.Day ?? DayOfWeek.Sunday).ToString(), $"{b?.Settings.Hour ?? 2}");
+    }
+
+    private async Task SaveBackupAsync()
+    {
+        try
+        {
+            await Api.SetBackupAsync(Slug, _name.Trim(), new BackupSettings(
+                _connection, Enum.Parse<BackupInterval>(_interval), _from.Trim(), _to.Trim().Length == 0 ? _from.Trim() : _to.Trim(), int.Parse(_hour), Enum.Parse<DayOfWeek>(_day)));
+            _editingBackup = false;
+        }
+        catch (ZefirinException e)
+        {
+            _dialogError = e.Message;
+            return;
+        }
+
+        await LoadAsync();
+    }
+
+    private async Task RunBackupAsync(string name)
+    {
+        await TryAsync(() => Api.RunBackupAsync(Slug, name));
+        await LoadAsync();
+    }
+
+    private async Task DeleteBackupAsync(BackupInfo b)
+    {
+        if (!await Dialogs.ConfirmAsync(new WaxConfirmRequest
+            {
+                Title = "Delete this backup?",
+                Description = "It stops and doesn't run again. What it has copied stays there.",
+                ConfirmText = "Delete",
+                Danger = true,
+            })) return;
+        await TryAsync(() => Api.DeleteBackupAsync(Slug, b.Name));
+        await LoadAsync();
+    }
+
+    private static string StateText(TransferInfo t) => t switch
+    {
+        { State: TransferState.Completed, Failed: > 0 } => $"{t.Failed:N0} failed",
+        { State: TransferState.Completed } => "Done",
+        { State: TransferState.Failed } => "Stopped",
+        _ => t.State.ToString(),
+    };
+
+    private static WaxColor StateColor(TransferInfo t) => t switch
+    {
+        { Finished: null } => Tone.Busy,
+        { State: TransferState.Failed } or { Failed: > 0 } => Tone.Bad,
+        { State: TransferState.Completed } => Tone.Good,
+        _ => Tone.Quiet,
+    };
+
+    private void OpenTransfer() =>
+        (_starting, _dialogError, _connection, _from, _to) = (true, null, _connections![0].Name, "", "");
+
+    private async Task StartAsync()
+    {
+        try
+        {
+            await Api.StartTransferAsync(Slug, new CreateTransfer(
+                Enum.Parse<TransferKind>(_kind), _connection, _from.Trim(), _to.Trim().Length == 0 ? _from.Trim() : _to.Trim(), Enum.Parse<ExistingFiles>(_existing)));
+            _starting = false;
+        }
+        catch (ZefirinException e)
+        {
+            _dialogError = e.Message;
+            return;
+        }
+
+        await LoadAsync();
+    }
+
+    private async Task CancelAsync(TransferInfo transfer)
+    {
+        await TryAsync(() => Api.CancelTransferAsync(Slug, transfer.Id));
+        await LoadAsync();
+    }
+
+    private static string TypeName(Connection c) => c switch
+    {
+        S3Connection { Endpoint: GoogleEndpoint } => "Google",
+        SftpConnection => "SFTP",
+        S3Connection => "S3",
+        AzureConnection => "Azure",
+        _ => c.GetType().Name,
+    };
+
+    private void EditConnection(ProjectConnection? c)
+    {
+        (_editing, _dialogError, _connectionExists, _secret) = (true, null, c is not null, "");
+        var s3 = c?.Settings as S3Connection;
+        (_name, _endpoint, _region, _bucket, _keyId, _pathStyle) =
+            (c?.Name ?? "", s3?.Endpoint ?? "", s3?.Region ?? "", s3?.Bucket ?? "", s3?.AccessKeyId ?? "", s3?.PathStyle ?? true);
+        (_type, _account, _port, _privateKey, _fingerprint) = (s3?.Endpoint == GoogleEndpoint ? "google" : "s3", "", "22", "", "");
+        if (c?.Settings is SftpConnection sftp) (_type, _endpoint, _port, _account, _bucket, _fingerprint) = ("sftp", sftp.Host, sftp.Port.ToString(System.Globalization.CultureInfo.InvariantCulture), sftp.User, sftp.Folder ?? "", sftp.Fingerprint ?? "");
+        if (c?.Settings is AzureConnection azure) (_type, _account, _bucket, _endpoint) = ("azure", azure.Account, azure.Container, azure.Endpoint ?? "");
+    }
+
+    private void CloseConnection() => (_editing, _secret, _privateKey) = (false, "", "");
+
+    private static string? Given(string text) => text.Trim() is { Length: > 0 } given ? given : null;
+
+    private async Task SaveConnectionAsync()
+    {
+        var name = _name.Trim();
+        var saved = false;
+        try
+        {
+            var secret = Given(_secret);
+            await Api.SetConnectionAsync(Slug, name, _type switch
+            {
+                "azure" => new AzureConnection(_account.Trim(), _bucket.Trim(), secret, Given(_endpoint)),
+                "google" => new S3Connection(GoogleEndpoint, "auto", _bucket.Trim(), _keyId.Trim(), secret),
+                "sftp" => new SftpConnection(_endpoint.Trim(), _account.Trim(), Given(_fingerprint), Given(_bucket), int.TryParse(_port, out var port) ? port : 0, secret, Given(_privateKey) is { } key ? key + "\n" : null),
+                _ => new S3Connection(_endpoint.Trim(), _region.Trim(), _bucket.Trim(), _keyId.Trim(), secret, _pathStyle),
+            });
+            saved = _connectionExists = true; // Should the test fail, the dialog goes on with this one.
+            await Api.TestConnectionAsync(Slug, name);
+            CloseConnection();
+            Alerts.Success("Saved, and it can be read.");
+        }
+        catch (ZefirinException e)
+        {
+            _dialogError = saved ? $"Saved, but: {e.Message}" : e.Message;
+        }
+
+        await LoadAsync();
+    }
+
+    private Task TestAsync(string name) => TryAsync(async () =>
+    {
+        await Api.TestConnectionAsync(Slug, name);
+        Alerts.Success("It can be read.");
+    });
+
+    private async Task DeleteAsync(ProjectConnection c)
+    {
+        if (!await Dialogs.ConfirmAsync(new WaxConfirmRequest
+            {
+                Title = "Delete this connection?",
+                Description = $"Its running transfers stop. The files in {c.Settings.Place} stay as they are.",
+                ConfirmText = "Delete",
+                Danger = true,
+            })) return;
+        await TryAsync(() => Api.DeleteConnectionAsync(Slug, c.Name));
+        await LoadAsync();
+    }
+
+    private void EditOrigin() => (_editingOrigin, _dialogError, _connection, _from, _to) =
+        (true, null, _project?.Origin?.Connection ?? _connections![0].Name, _project?.Origin?.Prefix ?? "", _project?.Origin?.From ?? "");
+
+    private async Task SaveOriginAsync()
+    {
+        try
+        {
+            await Api.SetOriginAsync(Slug, new OriginSettings(_connection, _from.Trim(), _to.Trim()));
+            _editingOrigin = false;
+        }
+        catch (ZefirinException e)
+        {
+            _dialogError = e.Message;
+            return;
+        }
+
+        await LoadAsync();
+    }
+
+    private async Task DeleteOriginAsync()
+    {
+        if (!await Dialogs.ConfirmAsync(new WaxConfirmRequest
+            {
+                Title = "Remove the origin?",
+                Description = "Files that were fetched stay here. Those that were not can't be read through this project any more.",
+                ConfirmText = "Remove",
+                Danger = true,
+            })) return;
+        await TryAsync(() => Api.DeleteOriginAsync(Slug));
+        await LoadAsync();
+    }
+
+    private void EditCold() => (_editingCold, _dialogError, _connection, _from, _to, _afterDays, _minKilobytes) =
+        (true, null, _project?.Cold?.Settings?.Connection ?? _connections![0].Name, _project?.Cold?.Settings?.Prefix ?? "", _project?.Cold?.Settings?.To ?? "",
+            (_project?.Cold?.Settings?.AfterDays ?? 90).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ((_project?.Cold?.Settings?.MinBytes ?? 65536) / 1024.0).ToString("0.###", System.Globalization.CultureInfo.InvariantCulture));
+
+    private async Task SaveColdAsync()
+    {
+        try
+        {
+            if (!int.TryParse(_afterDays, out var days))
+            {
+                _dialogError = "Enter the number of days.";
+                return;
+            }
+
+            if (!double.TryParse(_minKilobytes, System.Globalization.NumberStyles.AllowDecimalPoint, System.Globalization.CultureInfo.InvariantCulture, out var kilobytes) || kilobytes > 1e12)
+            {
+                _dialogError = "The smallest file must be a number such as 64.";
+                return;
+            }
+
+            var settings = _project?.Cold?.Settings ?? new ColdSettings(_connection);
+            await Api.SetColdAsync(Slug, settings with { Connection = _connection, AfterDays = days, MinBytes = (long)Math.Round(kilobytes * 1024), Prefix = _from.Trim(), To = _to.Trim() });
+            _editingCold = false;
+        }
+        catch (ZefirinException e)
+        {
+            _dialogError = e.Message;
+            return;
+        }
+
+        await LoadAsync();
+    }
+
+    private async Task DeleteColdAsync()
+    {
+        if (!await Dialogs.ConfirmAsync(new WaxConfirmRequest
+            {
+                Title = "Turn cold storage off?",
+                Description = "Its files come back in the background, so there must be enough space here. Then they are deleted there. Keep the connection until then.",
+                ConfirmText = "Turn off",
+            })) return;
+        await TryAsync(() => Api.DeleteColdAsync(Slug));
+        await LoadAsync();
+    }
+
+    private async Task TryAsync(Func<Task> action)
+    {
+        try
+        {
+            await action();
+        }
+        catch (ZefirinException e)
+        {
+            Alerts.Error(e.Message);
+        }
+    }
+}

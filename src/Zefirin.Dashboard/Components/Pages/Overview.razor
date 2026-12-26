@@ -1,0 +1,190 @@
+@page "/"
+@inherits StatsPage
+
+<PageTitle>Overview - Zefirin</PageTitle>
+<h1 class="m-0 font-display text-3xl font-semibold">Overview</h1>
+
+<ErrorNote Error="@_error" OnRetry="LoadAsync" />
+
+@if (_stats is { } stats)
+{
+    // Backups are listed with more details.
+    var problems = (stats.Problems ?? []).Where(p => p.Kind != "backup").ToList();
+    var backups = stats.BackupProblems ?? [];
+    @if (problems.Count + backups.Count > 0)
+    {
+        <WaxAlert Class="mt-6" Icon="triangle-alert">
+            <h2 class="m-0 flex items-center gap-2 text-sm font-semibold">Needs attention <WaxBadge Size="WaxBadgeSize.Small" Color="Tone.Bad">@(problems.Count + backups.Count)</WaxBadge></h2>
+            <ul class="m-0 mt-2 max-h-64 list-none space-y-2 overflow-y-auto p-0 text-foreground">
+                @foreach (var p in problems)
+                {
+                    <li>
+                        @p.Text
+                        @if (LinkOf(p) is var (href, text))
+                        {
+                            <a class="ml-1 whitespace-nowrap font-medium text-primary underline" href="@href">@text</a>
+                        }
+                    </li>
+                }
+                @foreach (var b in backups)
+                {
+                    <li>
+                        <a class="font-medium text-primary underline" href="@($"projects/{b.Project}/transfers?tab=backups")">@b.Project: @b.Backup</a><br />
+                        @b.Problem <span class="text-muted-foreground">Last complete: @(b.LastCompleted is { } time ? $"{Format.Date(time)} {Format.Zone}" : "never").</span>
+                    </li>
+                }
+            </ul>
+        </WaxAlert>
+    }
+
+    <div class="mt-6 grid grid-cols-2 gap-4 lg:grid-cols-3">
+        @{ var (requests, errors) = (stats.Traffic.Sum(t => t.Requests), stats.Traffic.Sum(t => t.Errors)); }
+        @* One disk can hold several drives, so their free space can't be a sum. *@
+        @{ var fullest = stats.Drives.Where(d => d.TotalBytes > 0).MinBy(d => (double)d.FreeBytes / d.TotalBytes); }
+        @{ var reads = stats.Operations?.FirstOrDefault(o => o.Name == "Read"); }
+        <Tile Icon="database" Label="Stored" Value="@Format.Bytes(stats.Bytes)" Note="@(stats.OldVersions > 0 ? $"and {Format.Bytes(stats.OldVersionBytes)} in old versions and trash" : null)" />
+        <Tile Icon="files" Label="Files" Value="@stats.Files.ToString("N0")" Note="@($"in {stats.Projects:N0} {(stats.Projects == 1 ? "project" : "projects")}")" />
+        <Tile Icon="hard-drive" Label="Free on the fullest drive" Value="@(fullest is null ? "–" : Format.Bytes(fullest.FreeBytes))" Note="@(fullest is null ? null : $"of {Format.Bytes(fullest.TotalBytes)}")"
+              Percent="@(fullest is null ? null : Meter.Of(fullest.TotalBytes - fullest.FreeBytes, fullest.TotalBytes))" Warn="@(fullest is not null && fullest.FreeBytes < fullest.TotalBytes / 10)" />
+        <Tile Icon="zap" Label="Requests, last hour" Value="@requests.ToString("N0")" Note="@(errors > 0 ? $"{errors:N0} failed on the server" : requests > 0 ? "none failed on the server" : null)" Warn="@(errors > 0)"
+              Trend="[.. stats.Traffic.Select(t => (double?)t.Requests)]" />
+        <Tile Icon="download" Label="Downloaded, last hour" Value="@Format.Bytes(stats.Traffic.Sum(t => t.BytesOut))" Note="@($"{Format.Bytes(stats.Traffic.Sum(t => t.BytesIn))} uploaded")"
+              Trend="[.. stats.Traffic.Select(t => (double?)t.BytesOut)]" />
+        <Tile Icon="timer" Label="Half of downloads within" Value="@Milliseconds(reads?.Median)" Note="@(reads is null ? null : $"95% within {Milliseconds(reads.P95)}")"
+              Trend="[.. stats.Traffic.Select(t => t.Median)]" />
+    </div>
+
+    <WaxCard Variant="WaxCardVariant.Flat" Class="mt-4">
+        <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+            <h2 class="m-0 text-base font-semibold">File traffic</h2>
+            <RangePicker WithHour="true" Days="_range" DaysChanged="ChangeRangeAsync" />
+        </div>
+        @if (_range <= 1)
+        {
+            <WaxChart Type="WaxChartType.Area" Label="@(_range == 0 ? "File traffic in the last hour" : "File traffic in the last 24 hours")" Unit="WaxChartUnit.Bytes" Labels="_times" Series="_series" />
+        }
+        else if (_usage is { } usage)
+        {
+            <p class="m-0 mb-4 text-sm text-muted-foreground">@Format.Bytes(usage.Days.Sum(d => d.BytesSent)) downloaded, @Format.Bytes(usage.Days.Sum(d => d.BytesReceived)) uploaded, @usage.Days.Sum(d => d.Requests).ToString("N0") requests</p>
+            <WaxChart Type="WaxChartType.Bar" Label="@($"File traffic in the last {usage.Days.Count} days")" Unit="WaxChartUnit.Bytes" Labels="_days" MaxLabels="5" Series="_daily" Loading="@(usage.Days.Count != _range)" />
+            <h3 class="mb-4 mt-6 text-sm font-semibold">Stored at the end of each day (UTC)</h3>
+            <WaxChart Type="WaxChartType.Area" Label="Stored at the end of each day" Unit="WaxChartUnit.Bytes" Labels="_days" MaxLabels="4" Series="_stored" Height="160" />
+            @if (usage.Projects.Where(p => p.Requests > 0).Take(5).ToList() is { Count: > 0 } busiest)
+            {
+                <h3 class="mb-3 mt-6 text-sm font-semibold">Projects with the most downloads</h3>
+                <WaxDataTable Items="busiest" Label="Projects with the most downloads" RowKey="p => p.Project" MinWidth="32rem" MaxHeight="none"
+                              OnRowClick="@((ProjectUsage p) => Navigation.NavigateTo($"projects/{p.Project}/usage"))">
+                    <ChildContent>
+                        <WaxDataColumn TItem="ProjectUsage" Title="Project" Value="p => p.Name" />
+                        <WaxDataColumn TItem="ProjectUsage" Title="Downloaded" Value="p => Format.Bytes(p.BytesSent)" Numeric="true" Align="WaxColumnAlign.End" Width="8rem" />
+                        <WaxDataColumn TItem="ProjectUsage" Title="Uploaded" Value="p => Format.Bytes(p.BytesReceived)" Numeric="true" Align="WaxColumnAlign.End" Width="8rem" />
+                        <WaxDataColumn TItem="ProjectUsage" Title="Requests" Value="@(p => p.Requests.ToString("N0"))" Numeric="true" Align="WaxColumnAlign.End" Width="8rem" />
+                    </ChildContent>
+                </WaxDataTable>
+            }
+        }
+        else
+        {
+            <Working />
+        }
+    </WaxCard>
+
+    @if (stats.Saved is { } savings)
+    {
+        <SpaceSaved Saved="savings" Stored="@(stats.StoredBytes + stats.OldVersionStoredBytes)" OldVersions="stats.OldVersions" OldVersionStored="stats.OldVersionStoredBytes" />
+    }
+
+    @if (_largest is { Count: > 0 })
+    {
+        <WaxCard Variant="WaxCardVariant.Flat" Class="mt-4">
+            <div class="flex items-center justify-between gap-3">
+                <h2 class="m-0 text-base font-semibold">Largest projects</h2>
+                <a href="projects" class="text-sm font-medium text-primary">All projects</a>
+            </div>
+            <ul class="m-0 mt-4 list-none space-y-4 p-0">
+                @foreach (var project in _largest)
+                {
+                    <li>
+                        <a href="@($"projects/{project.Slug}")" class="flex items-center gap-3 text-foreground no-underline">
+                            <WaxAvatar Name="@project.Name" Size="WaxAvatarSize.Small" AvatarClass="rounded-xl" aria-hidden="true" />
+                            <span class="min-w-0 flex-1">
+                                <span class="flex justify-between gap-3 text-sm"><span class="truncate font-medium">@project.Name</span><span class="shrink-0 text-muted-foreground">@Format.Bytes(project.Bytes), @project.Files.ToString("N0") @(project.Files == 1 ? "file" : "files")</span></span>
+                                <WaxProgressBar Class="mt-1.5 h-1.5" Value="@((int)Math.Round(100.0 * project.Bytes / Math.Max(1, stats.Bytes)))" role="meter" aria-label="@($"Share of {project.Name} in all that is stored")" />
+                            </span>
+                        </a>
+                    </li>
+                }
+            </ul>
+        </WaxCard>
+    }
+}
+else if (_error is null)
+{
+    <Working Class="mt-6" />
+}
+
+@code {
+    private IReadOnlyList<ProjectInfo>? _largest;
+    private long _largestLoaded;
+    private ServerUsage? _usage;
+    private long _usageLoaded;
+    private int _range;
+    private string[] _days = [];
+    private WaxChartSeries[] _daily = [];
+    private WaxChartSeries[] _stored = [];
+    private string[] _times = [];
+    private WaxChartSeries[] _series = [];
+
+    private protected override async Task ShowAsync(ServerStats stats, ServerStats? before)
+    {
+        if (_largest is null || Environment.TickCount64 - _largestLoaded > 60_000)
+            (_largest, _largestLoaded) = ([.. (await Api.ProjectsAsync()).Where(p => p.Bytes > 0).OrderByDescending(p => p.Bytes).Take(5)], Environment.TickCount64);
+        if (_range <= 1) await LoadHoursAsync(stats);
+        else if (Environment.TickCount64 - _usageLoaded > 60_000) await LoadUsageAsync();
+    }
+
+    private async Task LoadHoursAsync(ServerStats stats)
+    {
+        var range = _range;
+        var points = range == 0 ? stats.Traffic : await Api.ServerHoursAsync(24);
+        if (range != _range) return; // Another one was chosen meanwhile.
+        _times = [.. points.Select(t => Format.Time(t.Time))];
+        _series = [new("Downloaded", [.. points.Select(t => (double?)t.BytesOut)]), new("Uploaded", [.. points.Select(t => (double?)t.BytesIn)])];
+    }
+
+    private async Task ChangeRangeAsync(int days)
+    {
+        _range = days;
+        if (_usage?.Days.Count == days) return;
+        try
+        {
+            if (days > 1) await LoadUsageAsync();
+            else if (_stats is not null) await LoadHoursAsync(_stats);
+        }
+        catch (ZefirinException e)
+        {
+            _error = e.Message;
+        }
+    }
+
+    private async Task LoadUsageAsync()
+    {
+        var range = _range;
+        var usage = await Api.ServerUsageAsync(range);
+        if (range != _range) return; // Another one was chosen meanwhile.
+        (_usage, _usageLoaded) = (usage, Environment.TickCount64);
+        _days = [.. usage.Days.Select(d => Format.Day(d.Day))];
+        _daily = [new("Downloaded", [.. usage.Days.Select(d => (double?)d.BytesSent)]), new("Uploaded", [.. usage.Days.Select(d => (double?)d.BytesReceived)])];
+        _stored = [new("Size of the files", [.. usage.Days.Select(d => (double?)d.Bytes)]), new("Space they take", [.. usage.Days.Select(d => (double?)d.StoredBytes)])];
+    }
+
+    /// <summary>Where a problem can be looked at.</summary>
+    private static (string Href, string Text)? LinkOf(ServerProblem problem) => problem switch
+    {
+        { Project: { } project, Kind: "webhook" or "cdn" } => ($"projects/{project}/integrations", "Open webhooks and CDN"),
+        { Kind: "missing" or "failed" or "full" or "damaged" } => ("drives", "Open drives"),
+        { Project: { } project, Kind: "limit" } => ($"projects/{project}/usage", "Open usage"),
+        { Project: { } project, Kind: "cold" or "backup" } => ($"projects/{project}/transfers?tab={(problem.Kind == "cold" ? "places" : "backups")}", "Open transfers"),
+        _ => null,
+    };
+}

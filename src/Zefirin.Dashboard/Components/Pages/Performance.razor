@@ -1,0 +1,171 @@
+@page "/performance"
+@inherits StatsPage
+
+<PageTitle>Performance - Zefirin</PageTitle>
+<h1 class="m-0 font-display text-3xl font-semibold">Performance</h1>
+
+<ErrorNote Error="@_error" OnRetry="LoadAsync" />
+
+@if (_stats is { } stats)
+{
+    @if (stats.Load is { } load)
+    {
+        <WaxCard Variant="WaxCardVariant.Flat" Class="mt-6">
+            <h2 class="m-0 text-base font-semibold">Server</h2>
+            <div class="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Tile Icon="cpu" Label="Processor" Value="@(_cpu is [.., { } now] ? $"{now:0.#}%" : "…")" Note="@($"of {load.Processors} {(load.Processors == 1 ? "core" : "cores")}")" Trend="_cpu" />
+                <Tile Icon="memory-stick" Label="Memory" Value="@Format.Bytes(load.MemoryBytes)" Note="Since this page was opened" Trend="_memory" />
+            </div>
+            <dl class="m-0 mt-5 grid grid-cols-2 gap-4 text-sm sm:grid-cols-4">
+                @foreach (var (name, value) in LoadOf(stats, load))
+                {
+                    <div><dt class="text-xs text-muted-foreground">@name</dt><dd class="m-0 mt-0.5">@value</dd></div>
+                }
+            </dl>
+            <p class="m-0 mt-4 text-xs text-muted-foreground">Processor and memory are without the image workers. Images are counted since the start.</p>
+        </WaxCard>
+    }
+
+    <WaxCard Variant="WaxCardVariant.Flat" Class="mt-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            <h2 class="m-0 text-base font-semibold">Response times</h2>
+            <RangePicker WithHour="true" Days="_range" DaysChanged="ChangeRangeAsync" />
+        </div>
+        <p class="m-0 mb-4 mt-1 text-sm text-muted-foreground">In milliseconds, until all of the content was sent. Large files and slow connections take longer.@(_range > 1 ? " Days are in UTC." : "")</p>
+        <WaxChart Type="WaxChartType.Line" Label="Response times in milliseconds" Labels="_labels" MaxLabels="5" Series="_speeds" />
+        <h3 class="mb-4 mt-6 text-sm font-semibold">Requests that failed on the server</h3>
+        <WaxChart Type="WaxChartType.Bar" Label="Requests that failed on the server" Labels="_labels" MaxLabels="5" Series="_errors" Height="140" />
+    </WaxCard>
+
+    <WaxCard Variant="WaxCardVariant.Flat" Class="mt-4">
+        <h2 class="m-0 text-base font-semibold">Requests in the last hour</h2>
+        @if (stats.Operations is { Count: > 0 } operations)
+        {
+            <WaxDataTable Class="mt-4" Items="operations" Label="Requests by operation" RowKey="o => o.Name" MinWidth="38rem" MaxHeight="none">
+                <ChildContent>
+                    <WaxDataColumn TItem="OperationStats" Title="Operation" Value="o => OperationName(o.Name)" />
+                    <WaxDataColumn TItem="OperationStats" Title="Requests" Value="@(o => o.Requests.ToString("N0"))" Numeric="true" Align="WaxColumnAlign.End" Width="6rem" />
+                    <WaxDataColumn TItem="OperationStats" Title="Half within" Value="o => Milliseconds(o.Median)" Numeric="true" Align="WaxColumnAlign.End" Width="6rem" />
+                    <WaxDataColumn TItem="OperationStats" Title="95% within" Value="o => Milliseconds(o.P95)" Numeric="true" Align="WaxColumnAlign.End" Width="7rem" />
+                    <WaxDataColumn TItem="OperationStats" Title="Refused" Value="@(o => o.Refused.ToString("N0"))" Numeric="true" Align="WaxColumnAlign.End" Width="6rem" />
+                    <WaxDataColumn TItem="OperationStats" Title="Errors" Align="WaxColumnAlign.End" Width="6rem">
+                        @if (context.Errors > 0)
+                        {
+                            <Badge Text="@context.Errors.ToString("N0")" Color="Tone.Bad" />
+                        }
+                        else
+                        {
+                            <span class="font-mono">0</span>
+                        }
+                    </WaxDataColumn>
+                </ChildContent>
+            </WaxDataTable>
+        }
+        else
+        {
+            <Empty Icon="activity" Headline="No requests" Detail="Nobody has asked for files in the last hour." />
+        }
+    </WaxCard>
+
+    @if (stats.Work is { } work)
+    {
+        <WaxCard Variant="WaxCardVariant.Flat" Class="mt-4">
+            <h2 class="m-0 text-base font-semibold">Saved traffic and cleanup</h2>
+            <p class="m-0 mt-1 text-sm text-muted-foreground">Since the server started, @Format.Date(stats.Started) @Format.Zone.</p>
+            <dl class="m-0 mt-4 grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
+                @foreach (var (name, value, detail) in WorkOf(work))
+                {
+                    <div><dt class="text-xs text-muted-foreground">@name</dt><dd class="m-0 mt-0.5 text-lg font-semibold">@value</dd><dd class="m-0 text-xs text-muted-foreground">@detail</dd></div>
+                }
+            </dl>
+        </WaxCard>
+    }
+}
+else if (_error is null)
+{
+    <Working Class="mt-6" />
+}
+
+@code {
+    private const int MaxSamples = 90;
+
+    private static (string Name, string Value, string Detail)[] WorkOf(BackgroundWork work) =>
+    [
+        ("Traffic saved", Format.Bytes(work.TrafficSavedBytes), "Files sent compressed, as they are stored"),
+        ("Space freed", Format.Bytes(work.FreedBytes), $"From {work.Compacted:N0} {(work.Compacted == 1 ? "segment" : "segments")} with mostly deleted files"),
+        ("Written again to free it", Format.Bytes(work.CopiedBytes), "Files that were still needed"),
+        ("Deleted data erased", Format.Bytes(work.ErasedBytes), "Overwritten where it was, without moving the rest"),
+    ];
+
+    // Measured while the page is open.
+    private List<double?> _cpu = [];
+    private List<double?> _memory = [];
+    private int _range;
+    private long _loaded;
+    private string[] _labels = [];
+    private WaxChartSeries[] _speeds = [];
+    private WaxChartSeries[] _errors = [];
+
+    private protected override Task ShowAsync(ServerStats stats, ServerStats? before)
+    {
+        if (stats.Load is { } load)
+        {
+            // The use of the processor shows only between two answers.
+            if (before?.Load is { } last && last.CpuSeconds <= load.CpuSeconds && load.Time > last.Time)
+                _cpu = [.. _cpu.TakeLast(MaxSamples - 1), 100 * (load.CpuSeconds - last.CpuSeconds) / (load.Time - last.Time).TotalSeconds / load.Processors];
+            _memory = [.. _memory.TakeLast(MaxSamples - 1), load.MemoryBytes];
+        }
+
+        return _range <= 1 || Environment.TickCount64 - _loaded > 60_000 ? LoadChartsAsync(stats) : Task.CompletedTask;
+    }
+
+    private async Task LoadChartsAsync(ServerStats stats)
+    {
+        var range = _range;
+        List<(string Label, long Errors, double? Median, double? P95)> points = range switch
+        {
+            0 => [.. stats.Traffic.Select(t => (Format.Time(t.Time), t.Errors, t.Median, t.P95))],
+            1 => [.. (await Api.ServerHoursAsync(24)).Select(t => (Format.Time(t.Time), t.Errors, t.Median, t.P95))],
+            _ => [.. (await Api.ServerUsageAsync(range)).Days.Select(d => (Format.Day(d.Day), d.Errors ?? 0, d.Median, d.P95))],
+        };
+        if (range != _range) return; // Another one was chosen meanwhile.
+        _loaded = Environment.TickCount64;
+        _labels = [.. points.Select(p => p.Label)];
+        _speeds = [new("Half within", [.. points.Select(p => p.Median)]), new("95% within", [.. points.Select(p => p.P95)])];
+        _errors = [new("Failed", [.. points.Select(p => (double?)p.Errors)])];
+    }
+
+    private async Task ChangeRangeAsync(int days)
+    {
+        _range = days;
+        if (_stats is null) return;
+        try
+        {
+            await LoadChartsAsync(_stats);
+        }
+        catch (ZefirinException e)
+        {
+            _error = e.Message;
+        }
+    }
+
+    private IEnumerable<(string, string)> LoadOf(ServerStats stats, ServerLoad load)
+    {
+        var up = load.Time - stats.Started;
+        yield return ("Running for", up.TotalDays >= 1 ? $"{(int)up.TotalDays} d {up.Hours} h" : up.TotalHours >= 1 ? $"{up.Hours} h {up.Minutes} min" : $"{up.Minutes} min");
+        yield return ("Requests right now", load.Running.ToString("N0"));
+        yield return ("Images processed", $"{load.ImagesProcessed:N0}{(load.ImagesFailed > 0 ? $", {load.ImagesFailed:N0} failed" : "")}{(load.ImagesWaiting > 0 ? $", {load.ImagesWaiting:N0} waiting" : "")}");
+        var asked = load.ImagesCached + load.ImagesProcessed;
+        yield return ("Images from the cache", asked == 0 ? "–" : $"{100.0 * load.ImagesCached / asked:0}% of {asked:N0}");
+    }
+
+    private static string OperationName(string name) => name switch
+    {
+        "Read" => "Downloads",
+        "Write" => "Uploads",
+        "Delete" => "Deletions",
+        "Image" => "Resized images",
+        "Batch" => "Batches",
+        _ => name,
+    };
+}

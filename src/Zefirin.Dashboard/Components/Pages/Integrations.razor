@@ -1,0 +1,304 @@
+@page "/projects/{Slug}/integrations"
+@inject ZefirinClient Api
+@inject IWaxDialogService Dialogs
+@inject IWaxAlertService Alerts
+@inject IJSRuntime Js
+
+<PageTitle>Webhooks and CDN - @Slug - Zefirin</PageTitle>
+<ProjectHeader Slug="@Slug" Project="_project" />
+<ErrorNote Error="@_error" OnRetry="LoadAsync" />
+
+<Section Class="mt-0" Title="Webhooks" Description="@($"Tell your apps when files or transfers change.{(_admin ? "" : " Only the server's admin key can change them.")}")">
+<Action>
+    @if (_admin)
+    {
+        <WaxButton Class="shrink-0 whitespace-nowrap" OnClick="() => EditHook(null)"><Icon><LucideIcon Name="plus" Size="16" /></Icon><ChildContent>New webhook</ChildContent></WaxButton>
+    }
+</Action>
+<ChildContent>
+<WaxDataTable Items="_hooks" Label="Webhooks" RowKey="h => h.Name" Loading="@(_hooks is null && _error is null)" MinWidth="46rem" MaxHeight="none">
+    <ChildContent>
+        <WaxDataColumn TItem="WebhookInfo" Title="Name" Value="h => h.Name" Width="9rem" />
+        <WaxDataColumn TItem="WebhookInfo" Title="Address" Value="h => h.Settings.Url" />
+        <WaxDataColumn TItem="WebhookInfo" Title="Events" Value="h => EventsText(h.Settings)" Width="10rem" />
+        <WaxDataColumn TItem="WebhookInfo" Title="State" Width="13rem">
+            <Badge Text="@StatusText(context.Status)" Color="StatusColor(context.Status)" Reason="@context.Status.Problem" />
+        </WaxDataColumn>
+        <WaxDataColumn TItem="WebhookInfo" Title="Actions" Align="WaxColumnAlign.Center" Width="8.5rem">
+            <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Send a test to {context.Name}")" OnClick="() => TestAsync(context.Name)"><LucideIcon Name="play" Size="15" /></WaxIconButton>
+            @if (_admin)
+            {
+                <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Edit {context.Name}")" OnClick="() => EditHook(context)"><LucideIcon Name="pencil" Size="15" /></WaxIconButton>
+                <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Delete {context.Name}")" OnClick="() => DeleteHookAsync(context.Name)"><LucideIcon Name="trash" Size="15" /></WaxIconButton>
+            }
+        </WaxDataColumn>
+    </ChildContent>
+    <EmptyContent><Empty Headline="No webhooks yet" Detail="Your apps are not told about changes." /></EmptyContent>
+</WaxDataTable>
+</ChildContent>
+</Section>
+
+<Section Title="CDN" Description="Public addresses use the CDN, and files that are deleted, replaced or made private are removed from it." Framed="true">
+<Action>
+    @if (_admin && _project is not null)
+    {
+        <WaxButton Class="shrink-0 whitespace-nowrap" Variant="WaxButtonVariant.Outlined" OnClick="EditCdn">@(_cdn is null ? "Set up CDN" : "Edit CDN")</WaxButton>
+    }
+</Action>
+<ChildContent>
+    @if (_cdn is { } cdn)
+    {
+        <p class="m-0 break-all font-mono text-sm">@cdn.Settings.BaseUrl</p>
+        <p class="m-0 mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">@CdnName(cdn.Settings.Type) <Badge Text="@StatusText(cdn.Status)" Color="StatusColor(cdn.Status)" /></p>
+        @if (cdn.Status.Problem is not null)
+        {
+            <WaxAlert Class="mt-3" Message="@cdn.Status.Problem" />
+        }
+        <div class="mt-4 flex flex-wrap gap-3">
+            <WaxButton Variant="WaxButtonVariant.Outlined" OnClick="PurgeAsync">Clear everything</WaxButton>
+            @if (_admin)
+            {
+                <WaxButton Variant="WaxButtonVariant.DangerOutline" OnClick="DeleteCdnAsync">Remove CDN</WaxButton>
+            }
+        </div>
+    }
+    else
+    {
+        <p class="m-0 text-sm text-muted-foreground">@(_project is null ? "Loading" : "No CDN. Public files come straight from this server.")</p>
+    }
+</ChildContent>
+</Section>
+
+<WaxDialog Open="_editingHook" Title="@(_hookExists ? $"Edit {_name}" : "New webhook")" ConfirmText="Save" Error="@_dialogError" CloseOnEscape="true"
+           OnConfirm="SaveHookAsync" OnClosed="() => _editingHook = false">
+    <div class="space-y-4">
+        @if (!_hookExists)
+        {
+            <WaxTextField Label="Name" @bind-Value="_name" Placeholder="e.g. website" />
+        }
+        <WaxTextField Label="Address" @bind-Value="_url" Placeholder="https://example.com/hooks/files" />
+        <fieldset class="m-0 border-0 p-0">
+            <legend class="mb-3 p-0 text-sm font-medium">Events</legend>
+            <div class="flex flex-wrap gap-2">
+                <WaxChip @bind-Value="_stored" Icon="upload">Files stored or restored</WaxChip>
+                <WaxChip @bind-Value="_deleted" Icon="trash">Files deleted</WaxChip>
+                <WaxChip @bind-Value="_ended" Icon="arrow-left-right">Transfers and backups ended</WaxChip>
+            </div>
+        </fieldset>
+        <WaxTextField Label="Only paths starting with" @bind-Value="_prefix" Placeholder="Everything" />
+    </div>
+</WaxDialog>
+
+<WaxDialog Open="_editingCdn" Title="CDN" ConfirmText="Save" Error="@_dialogError" CloseOnEscape="true" OnConfirm="SaveCdnAsync" OnClosed="CloseCdn">
+    <div class="space-y-4">
+        <WaxSelect TValue="string" Label="Service" @bind-Value="_type" Options="Types" />
+        <WaxTextField Label="Address visitors use" @bind-Value="_baseUrl" Placeholder="https://cdn.example.com" />
+        @if (_type == nameof(CdnType.Cloudflare))
+        {
+            <WaxTextField Label="Zone ID" @bind-Value="_zone" />
+        }
+        <WaxTextField Label="@(_type == nameof(CdnType.Bunny) ? "API key" : "Token")" @bind-Value="_token" Type="password" Autocomplete="new-password"
+                      Placeholder="@(_cdn is not null ? "Unchanged" : _type == nameof(CdnType.Purge) ? "Optional" : "")" />
+        <WaxTextField Label="Send requests to" @bind-Value="_endpoint" Placeholder="The service's usual address" Helper="Only if it is another one, such as a cache in your own network" />
+    </div>
+</WaxDialog>
+
+<WaxDialog Open="_secret is not null" Title="Copy the webhook's secret" Description="Your app uses it to check that a message comes from this server. It is shown only this once." CancelText="Done" ConfirmText="Copy"
+           CloseOnBackdrop="false" OnConfirm="CopyAsync" OnClosed="() => _secret = null">
+    @* Not to be read by whoever else sees the screen; copying works without showing it. *@
+    <WaxSpoiler Class="rounded-xl bg-muted" aria-label="Show or hide the secret"><span class="block break-all p-3 font-mono text-sm">@_secret</span></WaxSpoiler>
+</WaxDialog>
+
+@code {
+    private static readonly WaxSelectOptionItem[] Types = [.. Enum.GetValues<CdnType>().Select(t => new WaxSelectOptionItem(t.ToString(), CdnName(t)))];
+
+    private ProjectInfo? _project;
+    private IReadOnlyList<WebhookInfo>? _hooks;
+    private CdnInfo? _cdn;
+    private string? _error;
+    private string? _dialogError;
+    private string? _secret;
+    private bool _admin;
+    private bool _editingHook;
+    private bool _hookExists;
+    private string _name = "";
+    private string _url = "";
+    private string _prefix = "";
+    private bool _stored = true;
+    private bool _deleted = true;
+    private bool _ended = true;
+    private bool _editingCdn;
+    private string _type = nameof(CdnType.Cloudflare);
+    private string _baseUrl = "";
+    private string _zone = "";
+    private string _token = "";
+    private string _endpoint = "";
+
+    [Parameter] public string Slug { get; set; } = "";
+
+    [CascadingParameter] private Task<AuthenticationState> Authentication { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _admin = (await Authentication).User.HasClaim(c => c.Type == ZefirinClient.AdminClaim);
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            _hooks = await Api.WebhooksAsync(Slug);
+            _cdn = await Api.CdnAsync(Slug);
+            _project = await Api.ProjectAsync(Slug);
+            _error = null;
+        }
+        catch (ZefirinException e)
+        {
+            _error = e.Message;
+        }
+    }
+
+    private static string CdnName(CdnType type) => type switch
+    {
+        CdnType.Cloudflare => "Cloudflare",
+        CdnType.Bunny => "Bunny",
+        _ => "Other, with PURGE requests",
+    };
+
+    private static string EventsText(WebhookSettings s) =>
+        (s.Events is null ? "All" : string.Join(", ", s.Events.Select(e => e switch { EventType.FileStored => "Stored", EventType.FileDeleted => "Deleted", _ => "Transfers" })))
+        + (s.Prefix is { Length: > 0 } prefix ? $", only {prefix}" : "");
+
+    private static string StatusText(DeliveryStatus s) => DeliveryText(s) + (s.Lost > 0 ? $", {s.Lost:N0} given up" : "");
+
+    private static string DeliveryText(DeliveryStatus s) => s switch
+    {
+        { Problem: not null } => $"Failing, {s.Waiting:N0} waiting",
+        { Waiting: > 0 } => $"{s.Waiting:N0} waiting",
+        { LastSent: { } time } => $"Sent {Format.Date(time)}",
+        _ => "Nothing sent yet",
+    };
+
+    private static WaxColor StatusColor(DeliveryStatus s) => s switch
+    {
+        { Problem: not null } or { Lost: > 0 } => Tone.Bad,
+        { Waiting: > 0 } => Tone.Busy,
+        { LastSent: not null } => Tone.Good,
+        _ => Tone.Quiet,
+    };
+
+    private void EditHook(WebhookInfo? h)
+    {
+        bool Has(EventType type) => h?.Settings.Events?.Contains(type) != false;
+        (_editingHook, _dialogError, _hookExists, _name, _url, _prefix) = (true, null, h is not null, h?.Name ?? "", h?.Settings.Url ?? "", h?.Settings.Prefix ?? "");
+        (_stored, _deleted, _ended) = (Has(EventType.FileStored), Has(EventType.FileDeleted), Has(EventType.TransferEnded));
+    }
+
+    private async Task SaveHookAsync()
+    {
+        List<EventType> events = [];
+        if (_stored) events.Add(EventType.FileStored);
+        if (_deleted) events.Add(EventType.FileDeleted);
+        if (_ended) events.Add(EventType.TransferEnded);
+        if (events.Count == 0)
+        {
+            _dialogError = "Choose at least one event.";
+            return;
+        }
+
+        try
+        {
+            var saved = await Api.SetWebhookAsync(Slug, _name.Trim(), new WebhookSettings(_url.Trim(), events.Count == 3 ? null : events, _prefix.Trim() is { Length: > 0 } prefix ? prefix : null));
+            (_editingHook, _secret) = (false, saved.Secret);
+        }
+        catch (ZefirinException e)
+        {
+            _dialogError = e.Message;
+            return;
+        }
+
+        await LoadAsync();
+    }
+
+    private Task TestAsync(string name) => TryAsync(async () =>
+    {
+        await Api.TestWebhookAsync(Slug, name);
+        Alerts.Success("The test arrived.");
+    });
+
+    private async Task DeleteHookAsync(string name)
+    {
+        if (await ConfirmAsync("Delete this webhook?", "Nothing more is sent to it, not even what is waiting.", "Delete")) await TryAsync(() => Api.DeleteWebhookAsync(Slug, name));
+    }
+
+    private void EditCdn()
+    {
+        var c = _cdn?.Settings;
+        (_editingCdn, _dialogError, _token) = (true, null, "");
+        (_type, _baseUrl, _zone, _endpoint) = ((c?.Type ?? CdnType.Cloudflare).ToString(), c?.BaseUrl ?? "", c?.Zone ?? "", c?.Endpoint ?? "");
+    }
+
+    private void CloseCdn() => (_editingCdn, _token) = (false, "");
+
+    private async Task SaveCdnAsync()
+    {
+        try
+        {
+            var type = Enum.Parse<CdnType>(_type);
+            await Api.SetCdnAsync(Slug, new CdnSettings(
+                type, _baseUrl.Trim(), type == CdnType.Cloudflare ? _zone.Trim() : null, _token.Trim() is { Length: > 0 } token ? token : null,
+                _endpoint.Trim() is { Length: > 0 } endpoint ? endpoint : null));
+            CloseCdn();
+        }
+        catch (ZefirinException e)
+        {
+            _dialogError = e.Message;
+            return;
+        }
+
+        await LoadAsync();
+    }
+
+    private Task PurgeAsync() => TryAsync(async () =>
+    {
+        await Api.PurgeCdnAsync(Slug);
+        Alerts.Success("The CDN is being cleared.");
+    });
+
+    private async Task DeleteCdnAsync()
+    {
+        if (await ConfirmAsync("Remove the CDN?", "Public addresses point to this server again. The CDN keeps what it has, and nothing is removed from it any more.", "Remove"))
+            await TryAsync(() => Api.DeleteCdnAsync(Slug));
+    }
+
+    private Task<bool> ConfirmAsync(string title, string description, string confirm) =>
+        Dialogs.ConfirmAsync(new WaxConfirmRequest { Title = title, Description = description, ConfirmText = confirm, Danger = true });
+
+    private async Task CopyAsync()
+    {
+        try
+        {
+            await Js.InvokeVoidAsync("navigator.clipboard.writeText", _secret);
+            Alerts.Success("Secret copied.");
+        }
+        catch (JSException)
+        {
+            Alerts.Error("The browser did not allow copying. Select the secret and copy it yourself.");
+        }
+    }
+
+    private async Task TryAsync(Func<Task> action)
+    {
+        try
+        {
+            await action();
+        }
+        catch (ZefirinException e)
+        {
+            Alerts.Error(e.Message);
+        }
+
+        await LoadAsync();
+    }
+}

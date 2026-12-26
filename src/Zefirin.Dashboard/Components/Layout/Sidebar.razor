@@ -1,0 +1,62 @@
+<WaxSidebar Groups="Groups" Class="@Cn.Of("bg-card transition-transform duration-200 lg:visible lg:translate-x-0", Open ? "translate-x-0" : "invisible -translate-x-64").Value">
+    <Header>
+        <a href="" class="flex items-center gap-3 text-foreground no-underline">
+            <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl bg-primary">
+                <LucideIcon Name="hexagon" Size="18" ClassName="text-primary-foreground" />
+            </span>
+            <span>
+                <span class="block font-display font-semibold leading-tight">Zefirin</span>
+                <span class="block text-xs text-muted-foreground">Blob storage</span>
+            </span>
+        </a>
+    </Header>
+    <Footer>
+        <div class="flex items-center justify-between">
+            <WaxButton Size="WaxButtonSize.Small" Variant="WaxButtonVariant.Text" Class="text-muted-foreground hover:bg-muted hover:text-foreground" OnClick="OnSignOut">
+                <Icon><LucideIcon Name="log-out" Size="15" /></Icon><ChildContent>Sign out</ChildContent>
+            </WaxButton>
+            @Preferences
+        </div>
+    </Footer>
+</WaxSidebar>
+
+@code {
+    private static readonly WaxSidebarGroup Server = new("Server",
+    [
+        new("", "Overview", "gauge", NavLinkMatch.All),
+        new("performance", "Performance", "activity"),
+        new("drives", "Drives", "hard-drive"),
+        new("projects", "Projects", "layers", NavLinkMatch.All), // A project's own pages are further down.
+    ]);
+
+    /// <summary>Shown on small screens, where it is hidden otherwise.</summary>
+    [Parameter] public bool Open { get; set; }
+
+    /// <summary>The key is that of the server.</summary>
+    [Parameter] public bool Admin { get; set; }
+
+    [Parameter] public string ProjectsLabel { get; set; } = "Projects";
+
+    [Parameter, EditorRequired] public IReadOnlyList<(string Slug, string Name)> Projects { get; set; } = [];
+
+    [Parameter] public EventCallback OnSignOut { get; set; }
+
+    [Parameter] public RenderFragment? Preferences { get; set; }
+
+    private List<WaxSidebarGroup> Groups { get; set; } = [];
+
+    protected override void OnParametersSet()
+    {
+        Groups = Admin ? [Server] : [];
+        if (Projects.Count > 0 || Admin) Groups.Add(new(ProjectsLabel, [.. Projects.Select(p => Project(p.Slug, p.Name))]) { Action = Admin ? NewProject : null });
+    }
+
+    private static WaxSidebarItem Project(string slug, string name) => new(ProjectPage.All[0].Href(slug), name, Match: NavLinkMatch.All)
+    {
+        Leading = @<WaxAvatar Name="@name" Size="WaxAvatarSize.ExtraSmall" AvatarClass="rounded-lg" aria-hidden="true" />,
+        Items = [.. ProjectPage.All.Select(p => new WaxSidebarItem(p.Href(slug), p.Label, p.Icon, p.Path.Length == 0 ? NavLinkMatch.All : NavLinkMatch.Prefix))],
+    };
+
+    private static readonly RenderFragment NewProject =
+        @<a href="projects?new=true" title="New project" aria-label="New project" class="flex h-7 w-7 items-center justify-center rounded-xl text-muted-foreground hover:bg-muted hover:text-foreground"><LucideIcon Name="plus" Size="15" /></a>;
+}

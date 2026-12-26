@@ -1,0 +1,191 @@
+@page "/projects"
+@inject ZefirinClient Api
+@inject NavigationManager Navigation
+@inject IWaxMenuService Menus
+@inject IWaxAlertService Alerts
+@inject IJSRuntime Js
+
+<PageTitle>Projects - Zefirin</PageTitle>
+<div class="mb-6 flex items-center justify-between gap-4">
+    <h1 class="m-0 font-display text-3xl font-semibold">Projects</h1>
+    <WaxButton OnClick="OpenDialog"><Icon><LucideIcon Name="plus" Size="16" /></Icon><ChildContent>New project</ChildContent></WaxButton>
+</div>
+
+<ErrorNote Error="@_error" OnRetry="LoadAsync" />
+
+@if (_projects is { Count: > 5 })
+{
+    <div class="mb-4 w-full sm:max-w-xs"><WaxTextField Label="Find a project" @bind-Value="_search" Type="search" Autocomplete="off"><Icon><LucideIcon Name="search" Size="16" /></Icon></WaxTextField></div>
+}
+
+<WaxDataTable Items="Shown" Label="Projects" RowKey="p => p.Id" Loading="@(_projects is null && _error is null)" MinWidth="60rem" MaxHeight="none"
+              OnRowClick="@((ProjectInfo p) => Navigation.NavigateTo($"projects/{p.Slug}"))">
+    <ChildContent>
+        <WaxDataColumn TItem="ProjectInfo" Title="Name" SortBy="p => p.Name" Sortable="true" InitialSort="WaxSortDirection.Ascending">
+            <span class="flex items-center gap-2.5">
+                <WaxAvatar Name="@context.Name" Size="WaxAvatarSize.Small" AvatarClass="rounded-xl" aria-hidden="true" />
+                <span class="flex min-w-0 flex-col leading-tight">
+                    <span class="truncate font-medium" title="@context.Name">@context.Name</span>
+                    <span class="truncate font-mono text-xs text-muted-foreground" title="@context.Slug">@context.Slug</span>
+                </span>
+            </span>
+        </WaxDataColumn>
+        <WaxDataColumn TItem="ProjectInfo" Title="Files" Value="p => p.Files" Format="N0" Align="WaxColumnAlign.End" Sortable="true" Width="6.5rem" />
+        <WaxDataColumn TItem="ProjectInfo" Title="Size" SortBy="p => p.Bytes" Align="WaxColumnAlign.End" Sortable="true" Width="7.5rem">
+            <span class="flex flex-col font-mono leading-tight">
+                <span>@Format.Bytes(context.Bytes)</span>
+                @if (Format.Saved(context) is { } saved)
+                {
+                    <span class="text-xs text-muted-foreground">@saved saved</span>
+                }
+            </span>
+        </WaxDataColumn>
+        <WaxDataColumn TItem="ProjectInfo" Title="Limit used" SortBy="@(p => LimitUsed(p) ?? -1)" Sortable="true" Width="9.5rem">
+            @if (LimitUsed(context) is { } used && context.Limits.MaxBytes is { } max)
+            {
+                <WaxTooltip Class="font-sans" Text="@($"{Format.Bytes(context.Bytes + context.UploadBytes)} of {Format.Bytes(max)}")">
+                    <span class="flex items-center gap-2" tabindex="0"><span class="w-16"><Meter Percent="used" Label="Storage used" /></span><span class="font-mono text-xs">@used.ToString("0")%</span></span>
+                </WaxTooltip>
+            }
+            else
+            {
+                <span class="text-muted-foreground">–</span>
+            }
+        </WaxDataColumn>
+        @if (_sent is not null)
+        {
+            <WaxDataColumn TItem="ProjectInfo" Title="Sent, 30 days" Value="p => Format.Bytes(Sent(p))" SortBy="p => Sent(p)" Align="WaxColumnAlign.End" Sortable="true" Width="9rem" />
+        }
+        <WaxDataColumn TItem="ProjectInfo" Title="@($"Created ({Format.Zone})")" Value="p => Format.Date(p.Created)" Numeric="true" Sortable="true" Width="12rem" />
+        <WaxDataColumn TItem="ProjectInfo" Title="Actions" StopRowClick="true" Align="WaxColumnAlign.Center" Width="6rem">
+            @* The span gets the click too, and with it the place for the menu. *@
+            <span @onclick="e => ShowMenuAsync(context, e)"><WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"More for {context.Name}")" aria-haspopup="menu"><LucideIcon Name="ellipsis-vertical" Size="15" /></WaxIconButton></span>
+        </WaxDataColumn>
+    </ChildContent>
+    <EmptyContent>
+        @if (_projects is { Count: > 0 })
+        {
+            <Empty Headline="Nothing found" Detail="No project has this in its name or slug." />
+        }
+        else
+        {
+            <Empty Headline="No projects yet" Detail="A project holds the files and keys of one app.">
+                <WaxButton Size="WaxButtonSize.Small" Variant="WaxButtonVariant.Tonal" OnClick="OpenDialog">New project</WaxButton>
+            </Empty>
+        }
+    </EmptyContent>
+</WaxDataTable>
+
+<WaxDialog Open="_creating" Title="New project" ConfirmText="Create" Error="@_dialogError" CloseOnEscape="true"
+           ConfirmDisabled="@(string.IsNullOrWhiteSpace(_slug))" OnConfirm="CreateAsync" OnClosed="CloseDialog">
+    <div class="space-y-4">
+        <WaxTextField Label="Slug" @bind-Value="_slug" Helper="Used in addresses, e.g. my-shop. It can't be changed later." />
+        <WaxTextField Label="Name" @bind-Value="_name" Helper="Optional" />
+    </div>
+</WaxDialog>
+
+@code {
+    private IReadOnlyList<ProjectInfo>? _projects;
+    private Dictionary<string, long>? _sent;
+    private string _search = "";
+    private string? _error;
+    private string? _dialogError;
+    private bool _creating;
+    private string _slug = "";
+    private string _name = "";
+
+    private IReadOnlyList<ProjectInfo>? Shown => _search.Trim() is { Length: > 0 } text
+        ? [.. (_projects ?? []).Where(p => p.Name.Contains(text, StringComparison.OrdinalIgnoreCase) || p.Slug.Contains(text, StringComparison.OrdinalIgnoreCase))] : _projects;
+
+    private long Sent(ProjectInfo project) => _sent?.GetValueOrDefault(project.Slug) ?? 0;
+
+    /// <summary>Share of the storage limit in percent; null without one.</summary>
+    private static double? LimitUsed(ProjectInfo project) =>
+        project.Limits.MaxBytes is { } max ? Meter.Of(project.Bytes + project.UploadBytes, max) : null;
+
+    /// <summary>Opens the dialog for a new project, from a link elsewhere.</summary>
+    [SupplyParameterFromQuery] private bool New { get; set; }
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    protected override void OnParametersSet()
+    {
+        if (New && !_creating) OpenDialog();
+    }
+
+    private void CloseDialog()
+    {
+        _creating = false;
+        if (New) Navigation.NavigateTo("projects", replace: true); // Or the link would do nothing the next time.
+    }
+
+    private async Task ShowMenuAsync(ProjectInfo project, MouseEventArgs e)
+    {
+        var pages = ProjectPage.All;
+        var chosen = await Menus.ShowAsync(new WaxMenuOptions
+        {
+            HeaderLabel = project.Name,
+            HeaderKind = "project",
+            Items = [.. pages.Select(p => new WaxMenuItem(p.Label, p.Icon)), new WaxMenuItem("Copy slug", "clipboard")],
+        }, e);
+        if (chosen is not { } index) return;
+        if (index < pages.Length)
+        {
+            Navigation.NavigateTo(pages[index].Href(project.Slug));
+            return;
+        }
+
+        try
+        {
+            await Js.InvokeVoidAsync("navigator.clipboard.writeText", project.Slug);
+            Alerts.Success("Slug copied.");
+        }
+        catch (JSException)
+        {
+            Alerts.Error("The browser did not allow copying.");
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            var (projects, usage) = (Api.ProjectsAsync(), SentAsync());
+            await Task.WhenAll(projects, usage);
+            (_projects, _sent) = (await projects, await usage);
+            _error = null;
+        }
+        catch (ZefirinException e)
+        {
+            _error = e.Message;
+        }
+    }
+
+    // Only the server's admin may ask; the list is useful without it too.
+    private async Task<Dictionary<string, long>?> SentAsync()
+    {
+        try
+        {
+            return (await Api.ServerUsageAsync(30)).Projects.ToDictionary(p => p.Project, p => p.BytesSent);
+        }
+        catch (ZefirinException)
+        {
+            return null;
+        }
+    }
+
+    private void OpenDialog() => (_creating, _slug, _name, _dialogError) = (true, "", "", null);
+
+    private async Task CreateAsync()
+    {
+        try
+        {
+            var project = await Api.CreateProjectAsync(new CreateProject(_slug.Trim(), _name));
+            Navigation.NavigateTo($"projects/{project.Slug}");
+        }
+        catch (ZefirinException e)
+        {
+            _dialogError = e.Message;
+        }
+    }
+}

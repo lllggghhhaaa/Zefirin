@@ -1,0 +1,20 @@
+@* Instead of a list without entries. A table draws its own icon above this. *@
+<div class="@Cn.Of("flex flex-col items-center text-center", Icon.Length > 0 ? "px-4 py-8" : null)">
+    @if (Icon.Length > 0)
+    {
+        <span class="flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/10"><LucideIcon Name="@Icon" Size="22" ClassName="text-primary" /></span>
+    }
+    <WaxEmptyState Headline="@Headline" Detail="@Detail" Class="bg-transparent p-3" />
+    @ChildContent
+</div>
+
+@code {
+    [Parameter] public string Icon { get; set; } = "";
+
+    [Parameter, EditorRequired] public string Headline { get; set; } = "";
+
+    [Parameter] public string Detail { get; set; } = "";
+
+    /// <summary>What to do about it.</summary>
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+}

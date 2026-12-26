@@ -1,0 +1,40 @@
+@* What files would take, and what of it they don't. *@
+<WaxCard Variant="WaxCardVariant.Flat" Class="mt-4">
+    <h2 class="m-0 text-base font-semibold">Space saved</h2>
+    @if (Whole > 0)
+    {
+        <p class="m-0 mt-2 text-3xl font-semibold">@Format.Bytes(Saved.Bytes) <span class="text-base font-normal text-muted-foreground">@(Format.Saved(Whole, Stored) is { } share ? $"saved, {share} of {Format.Bytes(Whole)}" : $"saved of {Format.Bytes(Whole)}")</span></p>
+        <ShareBar Class="mt-4" Parts="Parts" />
+        <p class="m-0 mt-4 text-xs text-muted-foreground">For one copy of each file, with old versions and trash. Without files in cold storage and unfinished uploads.</p>
+    }
+    else
+    {
+        <p class="m-0 mt-2 text-sm text-muted-foreground">Nothing is stored yet.</p>
+    }
+</WaxCard>
+
+@code {
+    [Parameter, EditorRequired] public SavingsInfo Saved { get; set; } = null!;
+
+    /// <summary>What the files and their old versions take.</summary>
+    [Parameter, EditorRequired] public long Stored { get; set; }
+
+    [Parameter] public long OldVersions { get; set; }
+
+    [Parameter] public long OldVersionStored { get; set; }
+
+    private long Whole => Stored + Saved.Bytes;
+
+    private IReadOnlyList<ShareBar.Part> Parts =>
+    [
+        new("Still taken", Stored, "var(--part-rest)", OldVersions > 0 ? $"{Format.Bytes(OldVersionStored)} of it by {Count(OldVersions, "old version")}" : null),
+        new("Compression", Saved.Compression.Saved, "var(--part-1)", Detail(Saved.Compression, "Text and other files that get smaller")),
+        new("JPEG XL", Saved.Jpegs.Saved, "var(--part-2)", Detail(Saved.Jpegs, "JPEG images, without any loss")),
+        new("Old versions as differences", Saved.Differences.Saved, "var(--part-3)", Detail(Saved.Differences, "Only what changed is kept")),
+        new("Same content kept once", Saved.Repeated.Saved, "var(--part-4)", Detail(Saved.Repeated, "Large files that were uploaded again")),
+    ];
+
+    private static string Detail(SavingInfo saving, string what) => saving.Files == 0 ? what : $"{what}: {Count(saving.Files, "file")}";
+
+    private static string Count(long count, string what) => $"{count:N0} {what}{(count == 1 ? "" : "s")}";
+}

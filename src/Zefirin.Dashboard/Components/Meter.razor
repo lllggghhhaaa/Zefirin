@@ -1,0 +1,13 @@
+@* How much of a limit is used. *@
+<WaxProgressBar Value="(int)Math.Min(100, Math.Round(Percent))" Color="Tone.OfShare(Percent)" Class="@Cn.Of("h-1.5", Class).Value" role="meter" aria-label="@Label" />
+
+@code {
+    [Parameter, EditorRequired] public double Percent { get; set; }
+
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+
+    [Parameter] public string? Class { get; set; }
+
+    /// <summary>In percent. A limit of 0 is always used up.</summary>
+    public static double Of(double used, double limit) => limit == 0 ? 100 : 100 * used / limit;
+}

@@ -1,0 +1,44 @@
+name: build
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest ]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with: { dotnet-version: 11.0.x }
+      - run: dotnet build
+      - run: dotnet test tests/Zefirin.Tests --no-build --logger "console;verbosity=normal"
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose build
+      - name: Start it, store a file and read it again
+        run: |
+          docker compose up -d
+          for i in $(seq 30); do curl -fs http://localhost:8080/health && break; sleep 1; done
+          key=$(docker compose exec -T server cat /data/drive1/meta/admin.key)
+          curl -fsS -X POST localhost:8080/v1/projects -H "Authorization: Bearer $key" -H 'Content-Type: application/json' -d '{"slug":"ci"}'
+          curl -fsS -X PUT localhost:8080/v1/projects/ci/files/a.txt -H "Authorization: Bearer $key" -d hello
+          docker compose restart server
+          for i in $(seq 30); do curl -fs http://localhost:8080/health && break; sleep 1; done
+          test "$(curl -fsS localhost:8080/v1/projects/ci/files/a.txt -H "Authorization: Bearer $key")" = hello
+          curl -fsS localhost:8080/dashboard/ > /dev/null
+          curl -fsS localhost:8080/dashboard/khamsin.css > /dev/null
+          ZEFIRIN_URL=http://localhost:8080 ZEFIRIN_ADMIN_KEY="$key" node clients/javascript/test.mjs
+      - if: failure()
+        run: docker compose logs

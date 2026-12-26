@@ -1,0 +1,42 @@
+@* Title shared by a project's pages, and tabs where the sidebar is hidden. *@
+@inject NavigationManager Navigation
+
+@{ var current = ProjectPage.At(Navigation.ToBaseRelativePath(Navigation.Uri))?.Page ?? ProjectPage.All[0]; }
+<WaxBreadcrumb Items="@([new("Projects", "projects"), new(Project?.Name ?? Slug, ProjectPage.All[0].Href(Slug)), new(current.Label)])" />
+<div class="mt-3 flex items-center gap-4">
+    <WaxAvatar Name="@(Project?.Name ?? Slug)" Size="WaxAvatarSize.Large" AvatarClass="rounded-2xl" aria-hidden="true" />
+    <div class="min-w-0 flex-1">
+        <h1 class="m-0 truncate font-display text-3xl font-semibold">@(Project?.Name ?? Slug)</h1>
+        <p class="m-0 mt-1 text-sm text-muted-foreground">
+            @if (Project is not null)
+            {
+                <text>@Project.Files.ToString("N0")@(Project.Limits.MaxFiles is { } maxFiles ? $" of {maxFiles:N0}" : "") @(Project is { Files: 1, Limits.MaxFiles: null } ? "file" : "files"), @Format.Bytes(Used)@(Project.Limits.MaxBytes is { } max ? $" of {Format.Bytes(max)}" : "")@(Format.Saved(Project) is { } saved ? $", {saved} of the space saved" : "")@(Project.OldVersions > 0 ? $", {Format.Bytes(Project.OldVersionBytes)} in old versions and trash" : "")</text>
+            }
+            else
+            {
+                <text>&nbsp;</text>
+            }
+        </p>
+        @if (Project?.Limits.MaxBytes is { } limit)
+        {
+            <Meter Percent="Meter.Of(Used, limit)" Label="Storage used" Class="mt-2 max-w-xs" />
+        }
+    </div>
+</div>
+<nav class="mt-5 flex gap-1 overflow-x-auto border-b border-border lg:hidden" aria-label="Project">
+    @foreach (var part in ProjectPage.All)
+    {
+        <a href="@part.Href(Slug)" aria-current="@(part == current ? "page" : null)"
+           class="@Cn.Of("shrink-0 whitespace-nowrap border-b-2 px-4 py-2 text-sm font-medium no-underline", part == current ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground").Value">@part.Label</a>
+    }
+</nav>
+<div class="mb-6"></div>
+
+@code {
+    [Parameter, EditorRequired] public string Slug { get; set; } = "";
+
+    [Parameter] public ProjectInfo? Project { get; set; }
+
+    // What the limit counts.
+    private long Used => Project is null ? 0 : Project.Bytes + Project.UploadBytes;
+}

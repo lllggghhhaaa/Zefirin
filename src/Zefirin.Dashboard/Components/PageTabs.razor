@@ -1,0 +1,18 @@
+@* Parts of a page. The open one is in the address, so that it can be linked to and survives a reload. *@
+@inject NavigationManager Navigation
+
+<WaxTab Tabs="[.. Tabs.Select(t => t.Tab)]" ActiveIndex="Active" ActiveIndexChanged="Open" AriaLabel="@Label" Variant="WaxTabVariant.Secondary"
+        TabListClass="max-w-full overflow-x-auto overflow-y-hidden" TabButtonClass="shrink-0 whitespace-nowrap py-2" TabContentClass="pt-6 outline-none" />
+
+@code {
+    /// <summary>With their names in the address.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<(string Name, WaxTabItem Tab)> Tabs { get; set; } = [];
+
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+
+    [SupplyParameterFromQuery(Name = "tab")] private string? Name { get; set; }
+
+    private int Active => Math.Max(0, Tabs.ToList().FindIndex(t => t.Name == Name));
+
+    private void Open(int index) => Navigation.NavigateTo(Navigation.GetUriWithQueryParameter("tab", index == 0 ? null : Tabs[index].Name), replace: true);
+}

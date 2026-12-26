@@ -1,0 +1,71 @@
+@page "/login"
+@attribute [AllowAnonymous]
+@layout EmptyLayout
+@inject ZefirinClient Api
+@inject KeySession Session
+@inject NavigationManager Navigation
+
+<PageTitle>Sign in - Zefirin</PageTitle>
+
+<main class="flex min-h-screen items-center justify-center p-4">
+    <WaxCard Hoverable="false" Class="w-full max-w-sm">
+        <span class="mb-4 flex h-11 w-11 items-center justify-center rounded-2xl bg-primary">
+            <LucideIcon Name="hexagon" Size="22" ClassName="text-primary-foreground" />
+        </span>
+        <h1 class="m-0 font-display text-2xl font-semibold">Zefirin</h1>
+        <p class="mb-6 mt-1 text-sm text-muted-foreground">Sign in with the admin key or a project key with the scope Admin.</p>
+
+        <form @onsubmit="SignInAsync">
+            <label for="key" class="mb-1.5 block text-sm font-medium">API key</label>
+            <input id="key" @bind="Key" type="password" required autofocus autocomplete="current-password"
+                   aria-describedby="@(_error is null ? null : "login-error")"
+                   class="h-11 w-full rounded-xl border border-border bg-input-background px-3 font-mono text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+            @if (_error is not null)
+            {
+                <p id="login-error" role="alert" class="mb-0 mt-2 text-sm text-destructive">@_error</p>
+            }
+            <button type="submit" class="mt-5 h-11 w-full cursor-pointer rounded-2xl bg-primary text-sm font-semibold text-primary-foreground hover:bg-primary/90">Sign in</button>
+        </form>
+    </WaxCard>
+</main>
+
+@code {
+    private string? _error;
+
+    private string? Key { get; set; }
+
+    [SupplyParameterFromQuery] private string? ReturnUrl { get; set; }
+
+    private async Task SignInAsync()
+    {
+        var key = Key?.Trim() ?? "";
+        // Only what a header can carry; anything else can't be a key.
+        if (key.Length is 0 or > 200 || key.Any(c => c is < '!' or > '~'))
+        {
+            _error = "This is not a valid key.";
+            return;
+        }
+
+        IdentityInfo identity;
+        try
+        {
+            identity = await Api.IdentifyAsync(key);
+        }
+        catch (ZefirinException e)
+        {
+            _error = e.Status == HttpStatusCode.Unauthorized ? "This is not a valid key." : e.Message;
+            return;
+        }
+
+        if (!identity.Admin && identity.Scope != KeyScope.Admin)
+        {
+            _error = "This key can only read or write files. The dashboard needs one with the scope Admin.";
+            return;
+        }
+
+        await Session.SignInAsync(key, identity.Admin ? null : identity.Project);
+        // Never to another site.
+        var target = Navigation.ToAbsoluteUri(ReturnUrl ?? "").AbsoluteUri;
+        Navigation.NavigateTo(target.StartsWith(Navigation.BaseUri, StringComparison.Ordinal) ? target : "", replace: true);
+    }
+}

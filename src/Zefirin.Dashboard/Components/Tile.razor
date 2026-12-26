@@ -1,0 +1,39 @@
+@* One number with what it means. *@
+<WaxCard Variant="WaxCardVariant.Flat" Compact="true" Class="flex flex-col">
+    <p class="m-0 flex items-center gap-2 text-sm text-muted-foreground">
+        @if (Icon is not null)
+        {
+            <LucideIcon Name="@Icon" Size="15" ClassName="shrink-0 text-primary" />
+        }
+        @Label
+    </p>
+    <p class="m-0 mt-1 text-2xl font-semibold">@Value</p>
+    <p class="m-0 mt-1 text-xs @(Warn ? "text-destructive" : "text-muted-foreground")">@(Note ?? "\u00a0")</p>
+    @if (Trend is { Count: > 1 })
+    {
+        <WaxSparkline Class="mt-3" Values="Trend" Fill="true" Color="@(Warn ? Tone.Bad : WaxColor.Primary)" />
+    }
+    else if (Percent is { } percent)
+    {
+        <div class="flex h-8 items-end mt-3"><Meter Percent="percent" Label="@Label" /></div>
+    }
+</WaxCard>
+
+@code {
+    [Parameter, EditorRequired] public string Label { get; set; } = "";
+
+    [Parameter, EditorRequired] public string Value { get; set; } = "";
+
+    [Parameter] public string? Note { get; set; }
+
+    [Parameter] public string? Icon { get; set; }
+
+    /// <summary>How the number changed until now.</summary>
+    [Parameter] public IReadOnlyList<double?>? Trend { get; set; }
+
+    /// <summary>How much of something is used, instead of a trend.</summary>
+    [Parameter] public double? Percent { get; set; }
+
+    /// <summary>The note is about a problem.</summary>
+    [Parameter] public bool Warn { get; set; }
+}

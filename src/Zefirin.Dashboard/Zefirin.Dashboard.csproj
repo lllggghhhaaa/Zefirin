@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk.BlazorWebAssembly" TreatAsLocalProperty="PublishAot">
+  <!-- Runs in the browser. The server only sends its files. -->
+  <PropertyGroup>
+    <PublishAot>false</PublishAot><!-- Also when the server is published that way. -->
+    <OverrideHtmlAssetPlaceholders>true</OverrideHtmlAssetPlaceholders>
+    <!-- WaxUI asks for ASP.NET Core, which browsers don't have. Only its ThemeCookie needs it. -->
+    <DisableTransitiveFrameworkReferences>true</DisableTransitiveFrameworkReferences>
+    <KhamsinEmitCss>true</KhamsinEmitCss>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Khamsin" Version="0.6.0" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.Authorization" Version="11.0.1" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" Version="11.0.1" />
+    <PackageReference Include="WaxUI" Version="2.0.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Zefirin.Contracts\Zefirin.Contracts.csproj" />
+  </ItemGroup>
+
+  <!-- Khamsin does this itself only for projects of the Web SDK. -->
+  <Target Name="AddKhamsinCss" AfterTargets="KhamsinGenerateCss" BeforeTargets="ResolveBuildStaticWebAssets">
+    <ItemGroup>
+      <KhamsinCssCandidate Include="$(KhamsinCssOutputPath)" RelativePath="$(KhamsinCssFileName)" />
+    </ItemGroup>
+    <DefineStaticWebAssets CandidateAssets="@(KhamsinCssCandidate)" FingerprintCandidates="false" RelativePathPattern="$(KhamsinCssFileName)" SourceType="Discovered"
+                           SourceId="$(PackageId)" ContentRoot="$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)'))" BasePath="/">
+      <Output TaskParameter="Assets" ItemName="KhamsinCssAsset" />
+    </DefineStaticWebAssets>
+    <DefineStaticWebAssetEndpoints CandidateAssets="@(KhamsinCssAsset)" ExistingEndpoints="@(StaticWebAssetEndpoint)" ContentTypeMappings="@(StaticWebAssetContentTypeMapping)">
+      <Output TaskParameter="Endpoints" ItemName="KhamsinCssEndpoint" />
+    </DefineStaticWebAssetEndpoints>
+    <ItemGroup>
+      <StaticWebAsset Include="@(KhamsinCssAsset)" />
+      <StaticWebAssetEndpoint Include="@(KhamsinCssEndpoint)" />
+    </ItemGroup>
+  </Target>
+</Project>

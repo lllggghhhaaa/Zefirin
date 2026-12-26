@@ -1,0 +1,42 @@
+@* What a whole is made of: a bar with a list that names each part, so that no color has to be known. *@
+@{ var total = Math.Max(1, Parts.Sum(p => (double)p.Bytes)); }
+<div class="@Cn.Of("flex h-3 w-full gap-0.5 overflow-hidden rounded", Class).Value" aria-hidden="true">
+    @foreach (var part in Parts.Where(p => p.Bytes > 0))
+    {
+        <div class="min-w-0.5" style="@($"flex: {Number(part.Bytes / total)} 1 0; background: {part.Color}")" title="@($"{part.Name}: {Format.Bytes(part.Bytes)}, {Share(part.Bytes / total)}")"></div>
+    }
+</div>
+<ul class="m-0 mt-4 list-none space-y-2.5 p-0 text-sm">
+    @foreach (var part in Parts)
+    {
+        <li class="flex items-start gap-2.5">
+            <span class="mt-1 size-3 shrink-0 rounded-sm" style="@($"background: {part.Color}")" aria-hidden="true"></span>
+            <span class="min-w-0 flex-1">
+                @part.Name
+                @if (part.Detail is not null)
+                {
+                    <span class="block text-xs text-muted-foreground">@part.Detail</span>
+                }
+            </span>
+            <span class="shrink-0 text-right">@Format.Bytes(part.Bytes)<span class="block text-xs text-muted-foreground">@Share(part.Bytes / total)</span></span>
+        </li>
+    }
+</ul>
+
+@code {
+    /// <param name="Color">For CSS. Each kind of thing keeps its own, whatever else is shown.</param>
+    public sealed record Part(string Name, long Bytes, string Color, string? Detail = null);
+
+    [Parameter, EditorRequired] public IReadOnlyList<Part> Parts { get; set; } = [];
+
+    [Parameter] public string? Class { get; set; }
+
+    private static string Number(double value) => value.ToString("0.######", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string Share(double share) => share switch
+    {
+        0 => "0%",
+        < 0.001 => "< 0.1%",
+        _ => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{100 * share:0.#}%"),
+    };
+}

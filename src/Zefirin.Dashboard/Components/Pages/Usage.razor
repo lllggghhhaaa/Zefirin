@@ -1,0 +1,112 @@
+@page "/projects/{Slug}/usage"
+@inject ZefirinClient Api
+
+<PageTitle>Usage - @Slug - Zefirin</PageTitle>
+<ProjectHeader Slug="@Slug" Project="_project" />
+
+<div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+    <p class="m-0 text-sm text-muted-foreground">What this server sent and received. A CDN's own deliveries are not included. Days are in UTC.</p>
+    <RangePicker Days="_range" DaysChanged="ChangeRangeAsync" />
+</div>
+
+<ErrorNote Error="@_error" OnRetry="LoadAsync" />
+
+@if (_days is { } days)
+{
+    <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <Tile Icon="download" Trend="[.. days.Select(d => (double?)d.BytesSent)]" Label="@($"Downloaded, {days.Count} days")" Value="@Format.Bytes(days.Sum(d => d.BytesSent))" Note="@($"{Format.Bytes(days.Average(d => d.BytesSent))} per day")" />
+        <Tile Icon="upload" Trend="[.. days.Select(d => (double?)d.BytesReceived)]" Label="@($"Uploaded, {days.Count} days")" Value="@Format.Bytes(days.Sum(d => d.BytesReceived))" Note="@($"{Format.Bytes(days.Average(d => d.BytesReceived))} per day")" />
+        <Tile Icon="zap" Trend="[.. days.Select(d => (double?)d.Requests)]" Label="@($"Requests, {days.Count} days")" Value="@days.Sum(d => d.Requests).ToString("N0")" Note="@($"{days.Average(d => d.Requests):N0} per day")" />
+    </div>
+
+    @if (_month is { } month && _project?.Limits.MaxMonthlyBytes is { } limit)
+    {
+        <WaxCard Variant="WaxCardVariant.Flat" Compact="true" Class="mt-4">
+            <h2 class="m-0 text-base font-semibold">Download limit this month</h2>
+            <Meter Percent="Meter.Of(month.BytesSent, limit)" Label="Download limit used" Class="mt-3" />
+            <p class="m-0 mt-2 text-sm text-muted-foreground">
+                @Format.Bytes(month.BytesSent) of @Format.Bytes(limit). @(month.BytesSent >= limit ? "Downloads are refused until the next month begins." : MonthForecast(month.BytesSent, limit))
+            </p>
+        </WaxCard>
+    }
+
+    <WaxCard Variant="WaxCardVariant.Flat" Class="mt-4">
+        <h2 class="m-0 mb-4 text-base font-semibold">Traffic per day</h2>
+        <WaxChart Type="WaxChartType.Bar" Label="Traffic per day" Unit="WaxChartUnit.Bytes" Labels="_labels" MaxLabels="5" Series="_traffic" />
+    </WaxCard>
+    <WaxCard Variant="WaxCardVariant.Flat" Class="mt-4">
+        <h2 class="m-0 mb-4 text-base font-semibold">Requests per day</h2>
+        <WaxChart Type="WaxChartType.Bar" Label="Requests per day" Labels="_labels" MaxLabels="5" Series="_requests" Height="180" />
+    </WaxCard>
+    <WaxCard Variant="WaxCardVariant.Flat" Class="mt-4">
+        <h2 class="m-0 text-base font-semibold">Stored</h2>
+        <p class="m-0 mb-4 mt-1 text-sm text-muted-foreground">At the end of each day, without old versions. The space is for one copy of each file.</p>
+        <WaxChart Type="WaxChartType.Area" Label="Stored at the end of each day" Unit="WaxChartUnit.Bytes" Labels="_labels" MaxLabels="4" Series="_stored" Height="180" />
+    </WaxCard>
+    @if (_project is { Saved: { } savings } project)
+    {
+        <SpaceSaved Saved="savings" Stored="@(project.StoredBytes + project.OldVersionStoredBytes)" OldVersions="project.OldVersions" OldVersionStored="project.OldVersionStoredBytes" />
+    }
+}
+else if (_error is null)
+{
+    <Working />
+}
+
+@code {
+    private ProjectInfo? _project;
+    private UsageInfo? _month;
+    private IReadOnlyList<UsageDay>? _days;
+    private string? _error;
+    private string? _loaded;
+    private int _range = 30;
+    private string[] _labels = [];
+    private WaxChartSeries[] _traffic = [];
+    private WaxChartSeries[] _requests = [];
+    private WaxChartSeries[] _stored = [];
+
+    [Parameter] public string Slug { get; set; } = "";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loaded == Slug) return;
+        (_loaded, _project, _month, _days) = (Slug, null, null, null);
+        await LoadAsync();
+    }
+
+    private Task ChangeRangeAsync(int days)
+    {
+        _range = days;
+        return LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var (slug, range) = (Slug, _range);
+        try
+        {
+            var (project, month, days) = (Api.ProjectAsync(slug), Api.UsageAsync(slug), Api.UsageDaysAsync(slug, range));
+            await Task.WhenAll(project, month, days);
+            if (slug != Slug || range != _range) return; // Something else was chosen meanwhile.
+            (_project, _month, _days, _error) = (await project, await month, await days, null);
+            _labels = [.. _days.Select(d => Format.Day(d.Day))];
+            _traffic = [new("Downloaded", [.. _days.Select(d => (double?)d.BytesSent)]), new("Uploaded", [.. _days.Select(d => (double?)d.BytesReceived)])];
+            _requests = [new("Requests", [.. _days.Select(d => (double?)d.Requests)])];
+            _stored = [new("Size of the files", [.. _days.Select(d => (double?)d.Bytes)]), new("Space they take", [.. _days.Select(d => (double?)d.StoredBytes)])];
+        }
+        catch (ZefirinException e)
+        {
+            _error = e.Message;
+        }
+    }
+
+    /// <summary>Whether the limit lasts, if the rest of the month is like its beginning.</summary>
+    private static string MonthForecast(long sent, long limit)
+    {
+        var now = DateTime.UtcNow;
+        var passed = (now - new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc)).TotalDays;
+        if (passed < 3 || sent == 0) return "";
+        var days = limit / (sent / passed);
+        return days >= DateTime.DaysInMonth(now.Year, now.Month) ? "At this rate it lasts until the end of the month." : $"At this rate it is reached on day {Math.Ceiling(days):0} of the month.";
+    }
+}

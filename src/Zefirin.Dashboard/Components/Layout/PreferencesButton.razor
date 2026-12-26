@@ -1,0 +1,47 @@
+@* How the dashboard looks in this browser. *@
+@implements IDisposable
+@inject IThemeService Theme
+@inject Preferences Preferences
+@inject NavigationManager Navigation
+
+<WaxPopover Placement="WaxPopoverPlacement.TopStart">
+    <TriggerContent>
+        <WaxIconButton Title="Preferences" aria-haspopup="dialog"><LucideIcon Name="sliders-horizontal" Size="16" /></WaxIconButton>
+    </TriggerContent>
+    <ChildContent>
+        <div class="w-60 space-y-5 p-5" role="dialog" aria-label="Preferences">
+            <div>
+                <p class="m-0 mb-3 text-sm font-semibold">Theme</p>
+                <WaxRadio Options="Themes" Value="@Theme.CurrentTheme.ToString()" ValueChanged="theme => Theme.SetThemeAsync(Enum.Parse<ThemeMode>(theme))" aria-label="Theme" />
+            </div>
+            <div>
+                <p class="m-0 mb-3 text-sm font-semibold">Times</p>
+                <WaxRadio Options="Zones" Value="@(Format.Local ? "local" : "utc")" ValueChanged="SetTimeAsync" aria-label="Times" />
+            </div>
+        </div>
+    </ChildContent>
+</WaxPopover>
+
+@code {
+    private static readonly List<WaxRadio.RadioOption> Themes = [new("Like the system", nameof(ThemeMode.System)), new("Light", nameof(ThemeMode.Light)), new("Dark", nameof(ThemeMode.Dark))];
+
+    private static readonly List<WaxRadio.RadioOption> Zones = [new("UTC", "utc"), new("Local", "local", "The time zone of this browser")];
+
+    protected override void OnInitialized() => Theme.ThemeChanged += OnThemeChanged;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender) await Theme.InitializeAsync();
+    }
+
+    private void OnThemeChanged() => InvokeAsync(StateHasChanged);
+
+    private async Task SetTimeAsync(string zone)
+    {
+        if (Format.Local == (zone == "local")) return;
+        await Preferences.SetLocalTimeAsync(zone == "local");
+        Navigation.Refresh(forceReload: true); // Times are on every page, also in charts that are made already.
+    }
+
+    public void Dispose() => Theme.ThemeChanged -= OnThemeChanged;
+}

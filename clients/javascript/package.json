@@ -1,0 +1,12 @@
+{
+  "name": "zefirin",
+  "version": "0.1.0",
+  "description": "Client for the files of a Zefirin project",
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "git+https://github.com/lllggghhhaaa/Zefirin.git", "directory": "clients/javascript" },
+  "type": "module",
+  "exports": { ".": { "types": "./zefirin.d.ts", "default": "./zefirin.js" } },
+  "files": ["zefirin.js", "zefirin.d.ts"],
+  "keywords": ["zefirin", "storage", "files", "blob"],
+  "engines": { "node": ">=20" }
+}
