@@ -81,9 +81,9 @@ public sealed class AzureTests : ApiTestBase
                 Interlocked.Increment(ref _pages);
                 var start = request.Query["marker"] is [{ } marker] ? Encoding.UTF8.GetString(Convert.FromHexString(marker)) : "";
                 var found = _blobs.Where(b => b.Key.StartsWith(request.Query["prefix"].ToString(), StringComparison.Ordinal) && string.CompareOrdinal(b.Key, start) >= 0).OrderBy(b => b.Key, StringComparer.Ordinal).ToList();
-                await http.Response.WriteAsync(new XElement("EnumerationResults", new XElement("Blobs", found.Take(100).Select(b => new XElement("Blob", new XElement("Name", b.Key),
+                await http.Response.WriteAsync(new XElement("EnumerationResults", new XElement("Blobs", found.Take(10).Select(b => new XElement("Blob", new XElement("Name", b.Key),
                     new XElement("Properties", new XElement("Last-Modified", b.Value.Modified.ToString("R", CultureInfo.InvariantCulture)), new XElement("Content-Length", b.Value.Data.Length))))),
-                    new XElement("NextMarker", found.Count > 100 ? Convert.ToHexString(Encoding.UTF8.GetBytes(found[100].Key)) : "")).ToString());
+                    new XElement("NextMarker", found.Count > 10 ? Convert.ToHexString(Encoding.UTF8.GetBytes(found[10].Key)) : "")).ToString());
                 break;
             case ("PUT", "block"):
                 _blocks[request.Query["blockid"].ToString()] = data;
@@ -137,21 +137,21 @@ public sealed class AzureTests : ApiTestBase
         Assert.Equal(System.Net.HttpStatusCode.NoContent, await Status(_admin.PostAsync($"{Shop}/connections/azure/test", null)));
         var large = new byte[40_000_000];
         new Random(1).NextBytes(large);
-        var files = Enumerable.Range(0, 450).ToDictionary(i => $"docs/{i:000}", i => Encoding.UTF8.GetBytes($"{i}"));
+        var files = Enumerable.Range(0, 45).ToDictionary(i => $"docs/{i:000}", i => Encoding.UTF8.GetBytes($"{i}"));
         (files["docs/ü b+c&d=e (1)!.txt"], files["docs/empty"], files["docs/large"]) = ("x"u8.ToArray(), [], large);
         await Parallel.ForEachAsync(files, async (f, _) =>
             (await _admin.PutAsync($"{Shop}/files/{Uri.EscapeDataString(f.Key).Replace("%2F", "/")}", new ByteArrayContent(f.Value) { Headers = { { "Content-Type", "text/csv" } } })).EnsureSuccessStatusCode());
 
         var export = await Run(TransferKind.Export, "docs/", "backup/");
         Assert.Empty(_problems);
-        Assert.Equal((TransferState.Completed, 453L, 0L), (export.State, export.Copied, export.Failed));
+        Assert.Equal((TransferState.Completed, 48L, 0L), (export.State, export.Copied, export.Failed));
         Assert.True(large.AsSpan().SequenceEqual(_blobs["backup/large"].Data));
         Assert.Equal("text/csv", _blobs["backup/001"].Type);
-        Assert.Equal((0L, 453L), ((await Run(TransferKind.Export, "docs/", "backup/")) is var again ? again.Copied : -1, again.Skipped));
+        Assert.Equal((0L, 48L), ((await Run(TransferKind.Export, "docs/", "backup/")) is var again ? again.Copied : -1, again.Skipped));
 
         _pages = 0;
         var import = await Run(TransferKind.Import, "backup/", "restored/");
-        Assert.Equal((TransferState.Completed, 453L, 0L), (import.State, import.Copied, import.Failed));
+        Assert.Equal((TransferState.Completed, 48L, 0L), (import.State, import.Copied, import.Failed));
         Assert.Equal(5, _pages); // From page to page, not from the start each time.
         foreach (var file in (await _admin.GetFromJsonAsync($"{Shop}/files?prefix=restored/", ZefirinJson.Default.FileList))!.Files)
             Assert.Equal((Convert.ToHexStringLower(SHA256.HashData(files["docs/" + file.Path["restored/".Length..]])), "text/csv"), (file.Sha256, file.ContentType));

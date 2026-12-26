@@ -133,7 +133,8 @@ public sealed class TransferTests : ApiTestBase
     [Fact]
     public async Task Broken_connections_and_busy_services_are_survived()
     {
-        for (var i = 0; i < 700; i++) _s3.Add($"many/{i:000}", Encoding.UTF8.GetBytes($"{i}"));
+        _s3.PageSize = 30;
+        for (var i = 0; i < 70; i++) _s3.Add($"many/{i:000}", Encoding.UTF8.GetBytes($"{i}"));
         var large = Data(3_000_000);
         _s3.Add("many/large", large);
         var count = 0;
@@ -161,10 +162,10 @@ public sealed class TransferTests : ApiTestBase
             return true;
         };
         var import = await Run(TransferKind.Import);
-        Assert.Equal((TransferState.Completed, 701L, 0L), (import.State, import.Copied, import.Failed));
+        Assert.Equal((TransferState.Completed, 71L, 0L), (import.State, import.Copied, import.Failed));
         var received = await Get("many/large");
         Assert.True(large.AsSpan().SequenceEqual(received));
-        Assert.Equal("699", Encoding.UTF8.GetString(await Get("many/699")));
+        Assert.Equal("69", Encoding.UTF8.GetString(await Get("many/069")));
     }
 
     [Fact]
@@ -219,11 +220,12 @@ public sealed class TransferTests : ApiTestBase
     [Fact]
     public async Task A_transfer_can_be_canceled_and_goes_on_after_a_restart()
     {
-        for (var i = 0; i < 900; i++) _s3.Add($"{i:000}", [1]);
+        _s3.PageSize = 30;
+        for (var i = 0; i < 90; i++) _s3.Add($"{i:000}", [1]);
         var blocked = new TaskCompletionSource();
         _s3.Intercept = async (http, key) =>
         {
-            if (key != "450") return false;
+            if (key != "045") return false;
             blocked.TrySetResult();
             await Task.Delay(Timeout.Infinite, http.RequestAborted).ContinueWith(_ => { });
             return true;
@@ -242,8 +244,8 @@ public sealed class TransferTests : ApiTestBase
         _s3.Requests = 0;
         Start();
         var done = await Wait(second.Id);
-        Assert.Equal((TransferState.Completed, 900L), (done.State, done.Copied));
-        Assert.InRange(_s3.Requests, 600, 610); // The first page of 300 was not copied again.
+        Assert.Equal((TransferState.Completed, 90L), (done.State, done.Copied));
+        Assert.InRange(_s3.Requests, 60, 70); // The first page of 30 was not copied again.
         Assert.Equal(2, (await _admin.GetFromJsonAsync($"{Shop}/transfers", ZefirinJson.Default.IReadOnlyListTransferInfo))!.Count);
 
         await _admin.DeleteAsync(Shop);

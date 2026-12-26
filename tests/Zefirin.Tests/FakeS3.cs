@@ -35,6 +35,9 @@ public sealed class FakeS3 : IAsyncDisposable
 
     public int Requests;
 
+    /// <summary>Files per page of a list. Services may return fewer than asked for.</summary>
+    public int PageSize { get; set; } = 300;
+
     /// <summary>May answer a request itself, for example with an error; true if it did.</summary>
     public Func<HttpContext, string, Task<bool>>? Intercept { get; set; }
 
@@ -179,7 +182,7 @@ public sealed class FakeS3 : IAsyncDisposable
     {
         var query = http.Request.Query;
         string prefix = query["prefix"].ToString(), after = query["start-after"].ToString();
-        var limit = Math.Min(int.Parse(query["max-keys"]!), 300); // Services may return fewer than asked for.
+        var limit = Math.Min(int.Parse(query["max-keys"]!), PageSize);
         var found = Items.Where(i => i.Key.StartsWith(prefix, StringComparison.Ordinal) && Utf8Order.Compare(i.Key, after) > 0).OrderBy(i => i.Key, Utf8Order).ToList();
         return Xml(http, new XElement(Name("ListBucketResult"),
             new XElement(Name("EncodingType"), "url"),
