@@ -11,7 +11,16 @@ namespace Zefirin.Server;
 internal sealed class Database : IDisposable
 {
     public const string FileName = "zefirin.db";
-    private const int Format = 1;
+
+    /// <summary>
+    /// Each makes the next format from the one before, starting with format 1, and stays here for good. A change to the
+    /// Schema needs one, unless earlier versions can go on as if nothing had changed.
+    /// </summary>
+    private static readonly IReadOnlyList<Action<Change>> Steps = [];
+
+    /// <summary>What this version writes. It reads all formats up to it.</summary>
+    public static int NewestFormat => 1 + Steps.Count;
+
     private static readonly TimeSpan RetryAfter = TimeSpan.FromSeconds(30);
 
     private const string DaysTable =
@@ -38,7 +47,6 @@ internal sealed class Database : IDisposable
         CREATE TABLE deliveries(id INTEGER PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE transfers(id TEXT PRIMARY KEY, project TEXT NOT NULL, data TEXT NOT NULL) WITHOUT ROWID;
         INSERT INTO meta VALUES('version', '0'), ('stamp', '');
-        PRAGMA user_version = 1;
         """;
 
     /// <param name="folder">Null for one in memory, until there are folders to use.</param>
@@ -76,13 +84,23 @@ internal sealed class Database : IDisposable
     private List<Copy> _copies;
     private long _version;
     private string _stamp;
+    private string? _older; // The file it was upgraded from in memory, until it is on the drives.
+    private int _format = NewestFormat;
+
+    /// <summary>The format it had when it was opened, if that was an older one.</summary>
+    public int? UpgradedFrom { get; private set; }
 
     private Database(Copy copy, long version, string stamp, ILogger logger) => (_copies, _version, _stamp, _logger) = ([copy], version, stamp, logger);
 
-    /// <summary>Opens the newest copy in these folders; null if there is none. Changes nothing.</summary>
+    /// <summary>
+    /// Opens the newest copy in these folders; null if there is none. Changes nothing: an older format is upgraded in
+    /// memory, and UseFolders puts the result on the drives.
+    /// </summary>
     /// <exception cref="InvalidDataException">There are only damaged ones.</exception>
-    public static Database? Open(IEnumerable<string> folders, ILogger logger)
+    /// <exception cref="NotSupportedException">It is from a newer version, or can't be upgraded.</exception>
+    public static Database? Open(IEnumerable<string> folders, ILogger logger, IReadOnlyList<Action<Change>>? steps = null)
     {
+        steps ??= Steps;
         Database? newest = null;
         Exception? damaged = null;
         var first = true;
@@ -92,7 +110,7 @@ internal sealed class Database : IDisposable
             try
             {
                 if (!File.Exists(Path.Combine(folder, FileName))) continue;
-                var version = Connect(copy);
+                var version = Connect(copy, 1 + steps.Count);
                 if (newest is not null && version <= newest._version)
                 {
                     copy.Dispose();
@@ -101,7 +119,7 @@ internal sealed class Database : IDisposable
 
                 if (!first || newest is not null) logger.LogWarning("Using the projects and keys in {Folder}, which are newer than those in the folders before", folder);
                 newest?.Dispose();
-                newest = new Database(copy, version, copy.Stamp!, logger);
+                newest = new Database(copy, version, copy.Stamp!, logger) { _format = 1 + steps.Count };
             }
             catch (Exception e) when (IsFailure(e))
             {
@@ -121,7 +139,66 @@ internal sealed class Database : IDisposable
             }
         }
 
-        return newest ?? (damaged is null ? null : throw damaged);
+        if (newest is null) return damaged is null ? null : throw damaged;
+        try
+        {
+            newest.Upgrade(steps);
+            return newest;
+        }
+        catch
+        {
+            newest.Dispose();
+            throw;
+        }
+    }
+
+    private void Upgrade(IReadOnlyList<Action<Change>> steps)
+    {
+        var old = _copies[0];
+        var format = FormatOf(old.Connection!);
+        if (format == _format) return;
+        var copy = new Copy(null) { Connection = new SqliteConnection("Data Source=:memory:") };
+        try
+        {
+            copy.Connection.Open();
+            old.Connection!.BackupDatabase(copy.Connection);
+            using var transaction = copy.Connection.BeginTransaction();
+            var target = new Change(copy.Connection, transaction);
+            for (var next = format; next < _format; next++) steps[next - 1](target);
+            target.Run($"PRAGMA user_version = {_format.ToString(CultureInfo.InvariantCulture)}");
+            (_version, _stamp) = (_version + 1, Guid.NewGuid().ToString("N"));
+            Mark(target, _version, _stamp);
+            transaction.Commit();
+        }
+        catch (Exception e)
+        {
+            copy.Dispose();
+            throw new NotSupportedException($"'{Path.Combine(old.Folder!, FileName)}' can't be upgraded from format {format} to {_format}. Nothing was changed: {e.Message}", e);
+        }
+
+        copy.Stamp = _stamp;
+        (_older, UpgradedFrom, _copies) = (Path.Combine(old.Folder!, FileName), format, [copy]);
+        old.Dispose();
+    }
+
+    private static void Mark(Change target, long version, string stamp) => target.Run(
+        "UPDATE meta SET value = CASE name WHEN 'version' THEN $version ELSE $stamp END WHERE name IN ('version', 'stamp')",
+        ("$version", version.ToString(CultureInfo.InvariantCulture)), ("$stamp", stamp));
+
+    /// <summary>The database as it was before the upgrade, beside the new one.</summary>
+    private void KeepOlder()
+    {
+        var path = Path.Combine(Path.GetDirectoryName(_older)!, $"zefirin-format{UpgradedFrom}.db");
+        File.Delete(path);
+        CreateFile(path);
+        using (var old = OpenFile(_older!))
+        using (var kept = OpenFile(path))
+        {
+            old.BackupDatabase(kept);
+            new Change(kept, null).Run("PRAGMA journal_mode = DELETE"); // One file is all there is to copy back.
+        }
+
+        _logger.LogInformation("The database was upgraded. As it was before, it is in {Path}", path);
     }
 
     /// <summary>An empty one in memory. UseFolders puts it on the drives.</summary>
@@ -129,15 +206,19 @@ internal sealed class Database : IDisposable
     {
         var copy = new Copy(null) { Connection = new SqliteConnection("Data Source=:memory:"), Stamp = "" };
         copy.Connection.Open();
-        new Change(copy.Connection, null).Run(Schema);
+        new Change(copy.Connection, null).Run(Schema + $"PRAGMA user_version = {NewestFormat.ToString(CultureInfo.InvariantCulture)};");
         return new Database(copy, 0, "", logger);
     }
 
     /// <summary>From now on everything is kept in all these folders. Returns those that can be used.</summary>
-    public IReadOnlyList<string> UseFolders(IEnumerable<string> folders)
+    /// <param name="keepOlder">If it was upgraded, also keeps it as it was before.</param>
+    public IReadOnlyList<string> UseFolders(IEnumerable<string> folders, bool keepOlder = false)
     {
         lock (_lock)
         {
+            // Without it, nothing is changed.
+            if (_older is not null && keepOlder) KeepOlder();
+            _older = null;
             var copies = new List<Copy>();
             foreach (var folder in folders.Distinct())
             {
@@ -174,8 +255,7 @@ internal sealed class Database : IDisposable
                     using var transaction = copy.Connection!.BeginTransaction();
                     var target = new Change(copy.Connection, transaction);
                     change(target);
-                    target.Run("UPDATE meta SET value = CASE name WHEN 'version' THEN $version ELSE $stamp END WHERE name IN ('version', 'stamp')",
-                        ("$version", version.ToString(CultureInfo.InvariantCulture)), ("$stamp", stamp));
+                    Mark(target, version, stamp);
                     transaction.Commit();
                     copy.Stamp = stamp;
                     written++;
@@ -253,7 +333,7 @@ internal sealed class Database : IDisposable
                     var exists = File.Exists(path);
                     if (exists)
                     {
-                        Connect(copy);
+                        Connect(copy, _format);
                         if (copy.Stamp == _stamp) return true;
                     }
                     else
@@ -312,8 +392,15 @@ internal sealed class Database : IDisposable
         }
     }
 
+    private static int FormatOf(SqliteConnection connection)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA user_version";
+        return (int)(long)command.ExecuteScalar()!;
+    }
+
     /// <summary>Opens and checks a copy that exists. Returns its version.</summary>
-    private static long Connect(Copy copy)
+    private static long Connect(Copy copy, int newestFormat)
     {
         var connection = copy.Connection = OpenFile(Path.Combine(copy.Folder!, FileName));
         object? One(string sql)
@@ -323,8 +410,9 @@ internal sealed class Database : IDisposable
             return command.ExecuteScalar();
         }
 
-        if (One("PRAGMA user_version") is not long format || format == 0) throw new InvalidDataException("It is empty.");
-        if (format > Format) throw new NotSupportedException($"'{Path.Combine(copy.Folder!, FileName)}' was written by a newer version of Zefirin.");
+        var format = FormatOf(connection);
+        if (format == 0) throw new InvalidDataException("It is empty.");
+        if (format > newestFormat) throw new NotSupportedException($"'{Path.Combine(copy.Folder!, FileName)}' was written by a newer version of Zefirin.");
         if (One("PRAGMA quick_check(1)") is not "ok" and var problem) throw new InvalidDataException($"It is damaged: {problem}");
         copy.Stamp = (string)One("SELECT value FROM meta WHERE name = 'stamp'")!;
         return long.Parse((string)One("SELECT value FROM meta WHERE name = 'version'")!, CultureInfo.InvariantCulture);

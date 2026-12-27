@@ -17,10 +17,10 @@ internal sealed partial class S3Adapter(S3Connection settings, HttpClient http) 
     private const int MaxParts = 10_000;
     private static readonly string EmptyHash = Convert.ToHexStringLower(SHA256.HashData([]));
 
-    [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9._-]{1,62}$")]
+    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._-]{1,62}\z")]
     private static partial Regex BucketPattern { get; }
 
-    [GeneratedRegex("^[A-Za-z0-9-]{1,64}$")]
+    [GeneratedRegex(@"^[A-Za-z0-9-]{1,64}\z")]
     private static partial Regex RegionPattern { get; }
 
     public static string? Check(S3Connection c)

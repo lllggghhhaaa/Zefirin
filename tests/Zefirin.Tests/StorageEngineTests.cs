@@ -247,6 +247,19 @@ public sealed class StorageEngineTests : StorageTestBase
     }
 
     [Fact]
+    public async Task A_drive_whose_first_start_was_cut_off_can_be_used()
+    {
+        Directory.CreateDirectory(Path.Combine(_root, "d0"));
+        var id = Path.Combine(_root, "d0", "drive.id");
+        await File.WriteAllTextAsync(id, "");
+        await using (var engine = await StorageEngine.OpenAsync(Options())) await Put(engine, "a", Data(100));
+
+        // With data on it, it is not a new one.
+        await File.WriteAllTextAsync(id, "");
+        await Assert.ThrowsAsync<InvalidDataException>(() => StorageEngine.OpenAsync(Options()));
+    }
+
+    [Fact]
     public async Task A_project_can_be_deleted_while_a_drive_is_failed()
     {
         await using (var engine = await StorageEngine.OpenAsync(Options(2)))

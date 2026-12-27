@@ -28,6 +28,17 @@ export interface BatchOperation {
   contentType?: string;
   ifNew?: boolean;
   ifSha256?: string;
+  /** Put without data: uses a file of the project that has this content. Status 404 if there is none. */
+  sha256?: string;
+}
+
+export interface FolderResult {
+  files: number;
+  bytes: number;
+  /** How many stay as they were. */
+  failed: number;
+  /** Why; at most 100 of them. */
+  problems: { path: string; status: number; error: string; message: string }[];
 }
 
 export interface BatchResult {
@@ -123,15 +134,23 @@ export class ZefirinError extends Error {
 
 export class ZefirinProject {
   constructor(options: { url: string; project: string; key: string; retryDelay?: number });
+  /** From 1 MB on, it asks first whether the project has the content already, and then sends only the hash. */
   put(path: string, content: string | ArrayBuffer | Uint8Array, options?: WriteOptions): Promise<FileInfo>;
-  /** In parts over several connections. */
-  putLarge(path: string, blob: Blob, options?: WriteOptions & { connections?: number; onProgress?: (sent: number, total: number) => void }): Promise<FileInfo>;
+  /** Stores a file without sending it, if the project has its content already. Null if it must be uploaded. */
+  putKnown(path: string, sha256: string, options?: WriteOptions): Promise<FileInfo | null>;
+  /** In parts over several connections. With sha256, nothing is sent if the project has this content. */
+  putLarge(path: string, blob: Blob, options?: WriteOptions & { sha256?: string;  connections?: number; onProgress?: (sent: number, total: number) => void }): Promise<FileInfo>;
   get(path: string, options?: { from?: number; to?: number; preset?: string }): Promise<Response | null>;
   info(path: string): Promise<FileInfo | null>;
   /** False if there was no such file. */
   delete(path: string, options?: { ifSha256?: string }): Promise<boolean>;
   copy(path: string, to: string, options?: { ifNew?: boolean }): Promise<FileInfo>;
   move(path: string, to: string, options?: { ifNew?: boolean }): Promise<FileInfo>;
+  /** Folders end in "/"; "" as the target is the top of the project. dryRun only counts the files. */
+  deleteFolder(path: string, options?: { dryRun?: boolean }): Promise<FolderResult>;
+  /** With ifNew, files that are there already stay, and count as failed. */
+  copyFolder(path: string, to: string, options?: { ifNew?: boolean; dryRun?: boolean }): Promise<FolderResult>;
+  moveFolder(path: string, to: string, options?: { ifNew?: boolean; dryRun?: boolean }): Promise<FolderResult>;
   list(prefix?: string): AsyncGenerator<FileInfo>;
   listPage(prefix?: string, options?: { cursor?: string; folders?: boolean }): Promise<{ files: FileInfo[]; folders: string[]; next?: string | null }>;
   /** Files with this text anywhere in their path. */
@@ -148,7 +167,7 @@ export class ZefirinProject {
   setConfig(config: ProjectConfig, options?: { dryRun?: boolean }): Promise<{ changes: string[]; config: ProjectConfig }>;
   /** Up to 1,000. One that fails doesn't stop the others: look at each result's status. */
   batch(operations: BatchOperation[]): Promise<BatchResult[]>;
-  /** Needs a key of scope Admin. */
+  /** For what the key itself may do. More than an hour needs a key of scope Admin. */
   sign(request: SignRequest): Promise<{ url: string; expires: string }>;
 }
 

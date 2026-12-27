@@ -11,6 +11,7 @@ export class ZefirinError extends Error {
 }
 
 const attempts = 4;
+const askFirst = 1024 * 1024; // For smaller content, asking takes about as long as sending it.
 const encodePath = path => path.split('/').map(encodeURIComponent).join('/');
 const hex = buffer => Array.from(new Uint8Array(buffer), b => b.toString(16).padStart(2, '0')).join('');
 const toBytes = content => typeof content === 'string' ? new TextEncoder().encode(content) : content instanceof ArrayBuffer ? new Uint8Array(content) : content;
@@ -26,13 +27,24 @@ export class ZefirinProject {
 
   async put(path, content, { contentType = 'application/octet-stream', ifNew = false, ifSha256 } = {}) {
     const body = toBytes(content);
-    const headers = { 'Content-Type': contentType, 'X-Content-Sha256': hex(await crypto.subtle.digest('SHA-256', body)), ...conditions(ifNew, ifSha256) };
+    const sha256 = hex(await crypto.subtle.digest('SHA-256', body));
+    const known = body.byteLength >= askFirst ? await this.putKnown(path, sha256, { contentType, ifNew, ifSha256 }) : null;
+    if (known) return known;
+    const headers = { 'Content-Type': contentType, 'X-Content-Sha256': sha256, ...conditions(ifNew, ifSha256) };
     return (await this.#send('PUT', `/files/${encodePath(path)}`, { body, headers })).json();
   }
 
+  // Stores a file without sending it, if the project has its content already. Null if it must be uploaded.
+  async putKnown(path, sha256, { contentType = 'application/octet-stream', ifNew = false, ifSha256 } = {}) {
+    const [result] = await this.batch([{ action: 'Put', path, sha256, contentType, ifNew, ifSha256 }]);
+    return result.status === 404 || result.status === 400 ? null : checked(result); // Servers that don't know this yet answer 400.
+  }
+
   // Blob or File: sent in parts over several connections, each read only when it is its turn.
-  async putLarge(path, blob, { contentType = blob.type || 'application/octet-stream', ifNew = false, ifSha256, connections = 4, onProgress } = {}) {
+  async putLarge(path, blob, { contentType = blob.type || 'application/octet-stream', ifNew = false, ifSha256, sha256, connections = 4, onProgress } = {}) {
     if (blob.size === 0) return this.put(path, new Uint8Array(), { contentType, ifNew, ifSha256 });
+    const known = sha256 ? await this.putKnown(path, sha256, { contentType, ifNew, ifSha256 }) : null;
+    if (known) return known;
     const upload = await (await this.#send('POST', '/uploads', { json: { path, contentType, length: blob.size } })).json();
     const count = Math.ceil(blob.size / upload.partSize);
     let next = 1, sent = 0, failed = false;
@@ -53,7 +65,7 @@ export class ZefirinProject {
       const results = await Promise.allSettled(Array.from({ length: Math.min(connections, count) }, work));
       const problem = results.find(r => r.status === 'rejected');
       if (problem) throw problem.reason;
-      return await (await this.#send('POST', `/uploads/${upload.id}/complete`, { json: {}, headers: conditions(ifNew, ifSha256) })).json();
+      return await (await this.#send('POST', `/uploads/${upload.id}/complete`, { json: { sha256 }, headers: conditions(ifNew, ifSha256) })).json();
     } catch (error) {
       await this.#send('DELETE', `/uploads/${upload.id}`).catch(() => {}); // The server removes it by itself after some days.
       throw error;
@@ -81,6 +93,30 @@ export class ZefirinProject {
 
   async move(path, to, { ifNew = false } = {}) {
     return checked((await this.batch([{ action: 'Move', path, to, ifNew }]))[0]);
+  }
+
+  // Folders end in "/". One file that fails doesn't stop the others: look at failed and problems.
+  async deleteFolder(path, { dryRun = false } = {}) {
+    return this.#folder({ action: 'Delete', path, dryRun });
+  }
+
+  async copyFolder(path, to, { ifNew = false, dryRun = false } = {}) {
+    return this.#folder({ action: 'Copy', path, to, ifNew, dryRun });
+  }
+
+  async moveFolder(path, to, { ifNew = false, dryRun = false } = {}) {
+    return this.#folder({ action: 'Move', path, to, ifNew, dryRun });
+  }
+
+  // The server does what it can in some seconds, and says where to go on.
+  async #folder(request) {
+    const all = { files: 0, bytes: 0, failed: 0, problems: [] };
+    for (let cursor; ;) {
+      const result = await (await this.#send('POST', '/folders', { json: { ...request, cursor } })).json();
+      for (const name of ['files', 'bytes', 'failed']) all[name] += result[name];
+      all.problems = [...all.problems, ...result.problems].slice(0, 100);
+      if (!(cursor = result.next)) return all;
+    }
   }
 
   async *list(prefix = '') {

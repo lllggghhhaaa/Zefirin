@@ -1,5 +1,20 @@
 # Operation
 
+## As a service
+
+`Zefirin.Server install` sets up the unpacked program as a service that starts with the computer. It needs `sudo` or a terminal that runs as administrator. `--data <folder>`, `--port <number>` and `--yes` answer its questions.
+
+| | Linux (with systemd) | Windows |
+|---|---|---|
+| Settings | `/etc/zefirin/settings.json` | `C:\ProgramData\Zefirin\settings.json` |
+| Program | `/opt/zefirin` | `C:\Program Files\Zefirin` |
+| Restart, after changing the settings | `systemctl restart zefirin` | `Restart-Service Zefirin` |
+| Log | `journalctl -u zefirin` | Event log, Application: warnings and errors |
+
+- The service has an account of its own, which can write to its data but not to its program or settings. **For another drive**, give that account the folder first: `chown zefirin: /mnt/disk2/zefirin`, or `icacls D:\zefirin /grant "NT SERVICE\Zefirin:(OI)(CI)F"`.
+- To take over a server that you started yourself, stop it, put its settings in that file, and run `install`. Without settings to keep, `--data` with its folder is enough.
+- `Zefirin.Server uninstall` removes the service and the program. Your files and the settings stay.
+
 ## Copies
 
 With one copy, the default, losing a drive loses its files. With `Zefirin:Storage:Copies` set to 2:
@@ -52,7 +67,14 @@ A backup is an export to a [connection](api.md#connections) that runs every hour
 
 ## Updates
 
-Older versions of Zefirin may not be able to read what a newer one has stored. Make a backup before an update if you may want to go back.
+**From the dashboard**: the Updates page shows whether there is a new version and what to know before you install it. `Zefirin.Server update` does the same in a terminal. Both need the server's admin key and a server that was set up with `install`. GitHub is only asked when you open the page or run the command.
+
+**With Docker**: `docker compose pull && docker compose up -d`. The Updates page only shows that there is a new version.
+
+- The server stops only once the new version is downloaded and its signature checked. If the new version doesn't start, the one from before is started again.
+- A new version upgrades the database by itself when it starts. If that fails, nothing has changed. Files are not rewritten: every version reads what earlier ones have stored.
+- **There may be no way back** once a version has started that stores something in a new way: earlier versions refuse to start then. The Updates page says so before.
+- **Nothing is copied before an update, unless a project has a [backup](#backups)**. Then the database from before is kept as `zefirin-format<number>.db` in the `meta` folder. To go back, stop the server, delete `zefirin.db` and the two files `zefirin.db-wal` and `zefirin.db-shm` in the `meta` folder of every drive, rename that copy to `zefirin.db`, and start the earlier version. This works only if the format of the drives is still the same: `drive.id` on each drive has no second line, or the same as before.
 
 ## Metrics
 

@@ -61,6 +61,40 @@ public sealed class CompressionTests : StorageTestBase
         Assert.Equal(mixed, await Get(engine, "mixed"));
     }
 
+    [Theory]
+    [InlineData(1, 300_000, 0)] // As text, about a third is left.
+    [InlineData(4, 900_000, 0)]
+    [InlineData(1, 900_000, 1)]
+    [InlineData(4, 1024 * 1024 - 1, 0)]
+    [InlineData(4, 1024 * 1024, 1)] // Not smaller than a chunk.
+    public async Task What_is_small_after_compression_needs_no_file_of_its_own(int repeated, int size, int files)
+    {
+        // Repeated within what zstd sees, it gets smaller the more often it is there.
+        var data = new byte[size];
+        var part = TextBytes(repeated == 1 ? size : 60_000);
+        for (var i = 0; i < size; i += part.Length) part.AsSpan(0, Math.Min(part.Length, size - i)).CopyTo(data.AsSpan(i));
+        var options = Options(2);
+        options.Copies = 2;
+        if (repeated == 1 && files == 0) options.InlineLimit = 200_000;
+        await using (var engine = await StorageEngine.OpenAsync(options))
+        {
+            await Assert.ThrowsAsync<StorageException>(() => Put(engine, "text", data, new PutOptions { ExpectedHash = default(BlobHash) }));
+            await Assert.ThrowsAsync<StorageException>(() => Put(engine, "text", data, new PutOptions { MaxLength = size - 1 }));
+            await Assert.ThrowsAsync<StorageException>(() => Put(engine, "text", data, new PutOptions { Quota = new Quota(size - 1, null) }));
+            Assert.Equal(0, ExternalFiles());
+            var (entry, _) = await Put(engine, "text", data);
+            Assert.Equal((files * 2, true, (long)size), (ExternalFiles(), entry.IsCompressed, entry.Length));
+            Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(data)), entry.Hash.ToString());
+            Assert.Equal(data, await Get(engine, "text"));
+            await engine.CheckAsync();
+            Assert.Empty(engine.Health().Damaged);
+        }
+
+        await using var again = await StorageEngine.OpenAsync(options);
+        Assert.Equal(data, await Get(again, "text"));
+        Assert.Equal((1, size), (again.Stats(Project).Files, again.Stats(Project).Bytes));
+    }
+
     [Fact]
     public async Task Any_part_of_a_large_file_can_be_read()
     {

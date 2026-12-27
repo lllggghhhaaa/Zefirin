@@ -1,9 +1,20 @@
 using Zefirin.Contracts;
 using Zefirin.Server;
 using Zefirin.Server.Adapters;
+using Zefirin.Server.Updates;
 using Zefirin.Storage;
 
-var builder = WebApplication.CreateSlimBuilder(args);
+if (args is [var command, ..] && Commands.Names.Contains(command)) return await Commands.RunAsync(command, args[1..]);
+
+// "service" is how Windows starts it. Declared first, as the service ends only when everything else is closed.
+using var service = args is ["service", ..] && OperatingSystem.IsWindows() ? new WindowsService(ServerServices.Server) : null;
+if (service is not null) args = args[1..];
+
+// Settings in a file of their own, so that the program's folder can be replaced.
+var settings = Commands.TakeOption(ref args, "--settings") is { } settingsPath ? Path.GetFullPath(settingsPath) : null;
+var builder = WebApplication.CreateSlimBuilder(settings is null ? new WebApplicationOptions { Args = args } : new WebApplicationOptions { Args = args, ContentRootPath = AppContext.BaseDirectory });
+if (settings is not null) builder.Configuration.AddSettings(settings);
+builder.Logging.AddServiceLog(service is not null);
 builder.WebHost.UseKestrelHttpsConfiguration();
 builder.WebHost.ConfigureKestrel(kestrel => kestrel.AddServerHeader = false);
 builder.Services.ConfigureHttpJsonOptions(json => json.SerializerOptions.TypeInfoResolverChain.Insert(0, ZefirinJson.Default));
@@ -13,10 +24,10 @@ builder.Configuration.GetSection("Zefirin").Bind(options);
 if (options.Drives.Count == 0)
     throw new InvalidOperationException("Set Zefirin:Drives to at least one folder, e.g. Zefirin__Drives__0=/mnt/disk1/zefirin.");
 
-string FullPath(string path) => Path.GetFullPath(path, builder.Environment.ContentRootPath);
+string FullPath(string path) => Path.GetFullPath(path, settings is null ? builder.Environment.ContentRootPath : Path.GetDirectoryName(settings)!);
 options.Storage.Drives = [.. options.Drives.Select(FullPath)];
 
-using var startup = LoggerFactory.Create(logging => logging.AddConfiguration(builder.Configuration.GetSection("Logging")).AddSimpleConsole());
+using var startup = LoggerFactory.Create(logging => logging.AddConfiguration(builder.Configuration.GetSection("Logging")).AddServiceLog(service is not null).AddSimpleConsole());
 var logger = startup.CreateLogger("Zefirin");
 
 // On every drive, so that any of them can be taken out.
@@ -75,6 +86,7 @@ builder.Services.AddSingleton<Events>();
 builder.Services.AddHostedService(services => services.GetRequiredService<Events>());
 builder.Services.AddSingleton<Transfers>();
 builder.Services.AddHostedService(services => services.GetRequiredService<Transfers>());
+builder.Services.AddSingleton(new Installed(Installation.Find()));
 
 var app = builder.Build();
 if (app.Services.GetService<JpegPacker>() is { } jpegs) (storage.Jpegs, storage.PackJpegs) = (jpegs.Packing, options.PackJpegs);
@@ -109,12 +121,17 @@ app.MapManagementApi();
 app.MapConfigApi();
 app.MapFilesApi();
 app.MapBatchApi();
+app.MapFoldersApi();
 app.MapVersionsApi();
 app.MapUploadsApi();
 app.MapPublicFiles();
 app.MapImagesApi();
 app.MapConnectionsApi();
 app.MapEventsApi();
+app.MapUpdatesApi();
 if (options.Dashboard) app.MapDashboard();
 
+using var stopped = OperatingSystem.IsWindows() ? service?.Stopping.Register(app.Lifetime.StopApplication) : null;
 app.Run();
+if (OperatingSystem.IsWindows()) service?.Completed();
+return 0;

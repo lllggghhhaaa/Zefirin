@@ -79,7 +79,7 @@ public sealed class JpegTests : StorageTestBase
             await Check(engine, "small", "large", "again");
 
             await engine.DeduplicateAsync();
-            Assert.Equal((1 + 1 + 1) * 2, ExternalFiles()); // The packed one that two share, "other" and "text".
+            Assert.Equal((1 + 1) * 2, ExternalFiles()); // The packed one that two share, and "other". "text" is small when compressed.
             _unpacked = 0;
             await using (var asked = (await engine.OpenAsync(Project, "large"))!.Stream) Assert.Equal(1_000_000, asked!.Length);
             Assert.Equal(0, _unpacked); // Asking for the length makes nothing.

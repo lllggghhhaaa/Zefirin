@@ -42,6 +42,7 @@ public sealed class UrlSigningKey(string id, string secret)
 public sealed class ZefirinProject(HttpClient http, string project, string key)
 {
     private const int Attempts = 4;
+    private const int AskFirst = 1024 * 1024; // For smaller content, asking takes about as long as sending it.
 
     private volatile ProjectInfo? _project;
 
@@ -50,7 +51,7 @@ public sealed class ZefirinProject(HttpClient http, string project, string key)
     /// <summary>First wait before trying again; doubles each time, unless the server says how long.</summary>
     public TimeSpan RetryDelay { get; init; } = TimeSpan.FromMilliseconds(500);
 
-    /// <summary>With it, SignAsync signs here instead of asking the server, and the API key doesn't need the scope Admin.</summary>
+    /// <summary>With it, SignAsync signs here instead of asking the server, and for as long as you like.</summary>
     public UrlSigningKey? SigningKey { get; init; }
 
     /// <summary>Address at which others reach the server, for URLs that are signed here. The BaseAddress if null.</summary>
@@ -59,26 +60,42 @@ public sealed class ZefirinProject(HttpClient http, string project, string key)
     /// <summary>Part of what is signed. If null, the first SignAsync asks the server for it, which a key that is limited to a prefix can't.</summary>
     public Guid? ProjectId { get; init; }
 
+    /// <summary>Stores a file. From 1 MB on, it asks first whether the project has the content already, and then sends only the hash.</summary>
     /// <param name="ifNew">Fails with status 412 if there is a file already.</param>
     /// <param name="ifSha256">Fails with status 412 unless the current file has this content.</param>
-    public Task<FileInfo> PutAsync(
-        string path, ReadOnlyMemory<byte> content, string contentType = "application/octet-stream", bool ifNew = false, string? ifSha256 = null, CancellationToken cancellationToken = default) =>
-        ReadAsync(() =>
+    public async Task<FileInfo> PutAsync(
+        string path, ReadOnlyMemory<byte> content, string contentType = "application/octet-stream", bool ifNew = false, string? ifSha256 = null, CancellationToken cancellationToken = default)
+    {
+        var sha256 = Convert.ToHexStringLower(SHA256.HashData(content.Span));
+        if (content.Length >= AskFirst && await PutKnownAsync(path, sha256, contentType, ifNew, ifSha256, cancellationToken) is { } known) return known;
+        return await ReadAsync(() =>
         {
             var request = new HttpRequestMessage(HttpMethod.Put, FileUrl(path)) { Content = new ReadOnlyMemoryContent(content) };
             request.Content.Headers.TryAddWithoutValidation("Content-Type", contentType);
             // The server refuses it if something changed on the way.
-            request.Headers.Add("X-Content-Sha256", Convert.ToHexStringLower(SHA256.HashData(content.Span)));
+            request.Headers.Add("X-Content-Sha256", sha256);
             return Conditional(request, ifNew, ifSha256);
         }, ZefirinJson.Default.FileInfo, cancellationToken);
+    }
+
+    /// <summary>Stores a file without sending it, if the project has its content already. Null if it must be uploaded.</summary>
+    /// <param name="sha256">Of the content, in hex.</param>
+    public async Task<FileInfo?> PutKnownAsync(
+        string path, string sha256, string contentType = "application/octet-stream", bool ifNew = false, string? ifSha256 = null, CancellationToken cancellationToken = default)
+    {
+        var result = (await BatchAsync([new BatchOperation(BatchAction.Put, path, ContentType: contentType, IfNew: ifNew, IfSha256: ifSha256, Sha256: sha256)], cancellationToken))[0];
+        return result.Status is 404 or 400 ? null : Checked(result); // Servers that don't know this yet answer 400.
+    }
 
     /// <summary>Uploads in parts over several connections. Each part is tried again on its own if the connection fails.</summary>
     /// <param name="length">If known, lets the server pick a drive with enough space.</param>
     /// <param name="connections">Each holds one part in memory, usually 16 MB.</param>
+    /// <param name="sha256">If you know it already: nothing is sent if the project has this content. Otherwise the upload must have it.</param>
     public async Task<FileInfo> PutLargeAsync(
         string path, Stream content, string contentType = "application/octet-stream", long? length = null, bool ifNew = false, string? ifSha256 = null, int connections = 4,
-        CancellationToken cancellationToken = default)
+        string? sha256 = null, CancellationToken cancellationToken = default)
     {
+        if (sha256 is not null && await PutKnownAsync(path, sha256, contentType, ifNew, ifSha256, cancellationToken) is { } known) return known;
         length ??= content.CanSeek ? content.Length - content.Position : null;
         if (length == 0) return await PutAsync(path, default, contentType, ifNew, ifSha256, cancellationToken);
         var create = new CreateUpload(path, contentType, length);
@@ -118,7 +135,7 @@ public sealed class ZefirinProject(HttpClient http, string project, string key)
                 throw;
             }
 
-            var complete = new CompleteUpload(Convert.ToHexStringLower(hash.GetHashAndReset()));
+            var complete = new CompleteUpload(sha256 ?? Convert.ToHexStringLower(hash.GetHashAndReset()));
             return await ReadAsync(
                 () => Conditional(Json(HttpMethod.Post, $"{Root}/uploads/{upload.Id}/complete", complete, ZefirinJson.Default.CompleteUpload), ifNew, ifSha256), ZefirinJson.Default.FileInfo, cancellationToken);
         }
@@ -212,6 +229,36 @@ public sealed class ZefirinProject(HttpClient http, string project, string key)
     public async Task<FileInfo> MoveAsync(string path, string to, bool ifNew = false, CancellationToken cancellationToken = default) =>
         Checked((await BatchAsync([new BatchOperation(BatchAction.Move, path, to, IfNew: ifNew)], cancellationToken))[0])!;
 
+    /// <summary>Deletes everything in a folder and its subfolders. One file that can't be deleted doesn't stop the others: look at Failed.</summary>
+    /// <param name="folder">Ends in "/".</param>
+    /// <param name="dryRun">Only counts the files.</param>
+    public Task<FolderResult> DeleteFolderAsync(string folder, bool dryRun = false, CancellationToken cancellationToken = default) =>
+        FolderAsync(new FolderRequest(BatchAction.Delete, folder, DryRun: dryRun), cancellationToken);
+
+    /// <param name="folder">Ends in "/", as does to.</param>
+    /// <param name="to">"" for the top of the project.</param>
+    /// <param name="ifNew">Files that are there already stay, and count as failed. Otherwise they are replaced.</param>
+    /// <param name="dryRun">Only counts the files.</param>
+    public Task<FolderResult> CopyFolderAsync(string folder, string to, bool ifNew = false, bool dryRun = false, CancellationToken cancellationToken = default) =>
+        FolderAsync(new FolderRequest(BatchAction.Copy, folder, to, ifNew, dryRun), cancellationToken);
+
+    /// <inheritdoc cref="CopyFolderAsync"/>
+    public Task<FolderResult> MoveFolderAsync(string folder, string to, bool ifNew = false, bool dryRun = false, CancellationToken cancellationToken = default) =>
+        FolderAsync(new FolderRequest(BatchAction.Move, folder, to, ifNew, dryRun), cancellationToken);
+
+    // The server does what it can in some seconds, and says where to go on.
+    private async Task<FolderResult> FolderAsync(FolderRequest request, CancellationToken cancellationToken)
+    {
+        var all = new FolderResult(0, 0, 0, []);
+        while (true)
+        {
+            var result = await ReadAsync(() => Json(HttpMethod.Post, $"{Root}/folders", request, ZefirinJson.Default.FolderRequest), ZefirinJson.Default.FolderResult, cancellationToken);
+            all = new FolderResult(all.Files + result.Files, all.Bytes + result.Bytes, all.Failed + result.Failed, [.. all.Problems.Concat(result.Problems).Take(100)]);
+            if (result.Next is null) return all;
+            request = request with { Cursor = result.Next };
+        }
+    }
+
     /// <summary>All files whose path starts with the prefix, in path order. Loads them page by page.</summary>
     public async IAsyncEnumerable<FileInfo> ListAsync(string prefix = "", [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
@@ -266,7 +313,7 @@ public sealed class ZefirinProject(HttpClient http, string project, string key)
     public async Task<IReadOnlyList<BatchResult>> BatchAsync(IReadOnlyList<BatchOperation> operations, CancellationToken cancellationToken = default) =>
         (await ReadAsync(() => Json(HttpMethod.Post, $"{Root}/batch", new BatchRequest(operations), ZefirinJson.Default.BatchRequest), ZefirinJson.Default.BatchResponse, cancellationToken)).Results;
 
-    /// <summary>An address that works without a key for some time. Needs a SigningKey, or else a key of scope Admin.</summary>
+    /// <summary>An address that works without a key for some time. The server signs what the key itself may do, for up to an hour; longer needs a SigningKey or a key of scope Admin.</summary>
     /// <remarks>With a SigningKey, it counts from the time of this computer, and only the server finds out if the path or the content type is not valid.</remarks>
     public async Task<SignedUrl> SignAsync(SignRequest request, CancellationToken cancellationToken = default)
     {

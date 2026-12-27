@@ -30,11 +30,17 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     <PackageReference Include="SSH.NET" Version="2026.0.1" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="11.0.1" />
   </ItemGroup>
 
   <ItemGroup>
     <None Include="..\..\LICENSE;..\..\THIRD-PARTY-NOTICES.txt" CopyToPublishDirectory="PreserveNewest" Visible="false" />
     <Content Update="appsettings.Development.json" CopyToPublishDirectory="Never" />
+  </ItemGroup>
+
+  <!-- Checks the signatures of new versions. "dotnet run tools/release.cs key" makes it. -->
+  <ItemGroup>
+    <EmbeddedResource Include="Updates\release-key.pem" LogicalName="release-key.pem" Condition="Exists('Updates\release-key.pem')" />
   </ItemGroup>
 
   <ItemGroup><InternalsVisibleTo Include="Zefirin.Tests" /></ItemGroup>

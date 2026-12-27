@@ -22,7 +22,15 @@ docker exec zefirin cat /data/drive1/meta/admin.key
 
 The second command shows the admin key. Sign in with it on http://localhost:8080/dashboard/.
 
-Without Docker, unpack a [release](https://github.com/lllggghhhaaa/Zefirin/releases) for Windows or Linux and start it with a folder to store in. The admin key is in `data/meta/admin.key` then.
+Without Docker, unpack a [release](https://github.com/lllggghhhaaa/Zefirin/releases) for Windows or Linux and install it as a service. On Windows, use a terminal that runs as administrator and leave out `sudo`.
+
+```
+sudo ./Zefirin.Server install
+```
+
+It asks for a folder and a port, and then shows where the admin key is. New versions are installed [from the dashboard](docs/operation.md#updates).
+
+To only try it, start it with a folder to store in. The admin key is in `data/meta/admin.key` then.
 
 ```
 ./Zefirin.Server --urls http://localhost:8080 --Zefirin:Drives:0=data
@@ -45,7 +53,7 @@ There are clients for [.NET](src/Zefirin.Client/README.md) (`dotnet add package 
 
 - [Settings](docs/settings.md)
 - [API](docs/api.md): files, signed URLs, images, limits, connections, webhooks
-- [Operation](docs/operation.md): copies, drives, backups, metrics
+- [Operation](docs/operation.md): service, updates, copies, drives, backups, metrics
 - [How it stores files](docs/storage.md)
 - [Development](docs/development.md): build, test, measure
 

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.IO.Compression;
 
 namespace Zefirin.Storage;
 
@@ -6,12 +7,15 @@ namespace Zefirin.Storage;
 /// The headers of a finished segment's records in a small file of their own, so that a start doesn't have to pick them
 /// from between the data. It holds nothing that isn't in the segment too: if it is missing or doesn't fit, the segment is read.
 /// If a header in the segment gets damaged later, it is repaired from here.
-/// Layout, little endian: magic | segment's length | records | CRC of the last record's header | per record: offset,
-/// length, header with names | CRC of everything before.
+/// Layout, little endian: magic | segment's length | number of records | CRC of the last record's header | length of the
+/// rest without compression | as one zstd frame, per record: offset, length, header with names | CRC of everything
+/// before. Earlier versions had another magic, no such length, and the records as they are.
 /// </summary>
 internal static class SegmentIndex
 {
-    private const uint Magic = 0x31495243; // "CRI1"
+    private const uint PlainMagic = 0x31495243; // "CRI1"
+    private const uint Magic = 0x32495243; // "CRI2"
+    private const int Level = 3;
     private const int HeadSize = 20;
 
     public static string PathOf(Segment segment) => Path.ChangeExtension(segment.Path, ".idx");
@@ -43,17 +47,20 @@ internal static class SegmentIndex
         BinaryPrimitives.WriteInt64LittleEndian(head[4..], length);
         BinaryPrimitives.WriteInt32LittleEndian(head[12..], count);
         BinaryPrimitives.WriteUInt32LittleEndian(head[16..], Crc32C.Compute(window.Read(last, LogRecord.HeaderSize)));
-        content.Position = 0;
-        content.Write(head);
-        content.Position = content.Length;
-        var crc = new byte[4];
-        BinaryPrimitives.WriteUInt32LittleEndian(crc, Crc32C.Compute(content.GetBuffer().AsSpan(0, (int)content.Length)));
-        content.Write(crc);
+        var records = content.GetBuffer().AsSpan(HeadSize, (int)content.Length - HeadSize);
+        const int start = HeadSize + sizeof(int);
+        // Too large to keep it in the shared pool.
+        var bytes = GC.AllocateUninitializedArray<byte>(start + checked((int)ZstandardEncoder.GetMaxCompressedLength(records.Length)) + sizeof(uint));
+        head.CopyTo(bytes);
+        BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(HeadSize), records.Length);
+        if (!ZstandardEncoder.TryCompress(records, bytes.AsSpan(start, bytes.Length - start - sizeof(uint)), out var compressed, Level, 0)) return false;
+        var written = start + compressed;
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(written), Crc32C.Compute(bytes.AsSpan(0, written)));
 
         var path = PathOf(segment);
         using (var file = File.Create(path + ".tmp"))
         {
-            content.WriteTo(file);
+            file.Write(bytes, 0, written + sizeof(uint));
             file.Flush(flushToDisk: true);
         }
 
@@ -61,8 +68,8 @@ internal static class SegmentIndex
         return true;
     }
 
-    /// <summary>Null if there is none that fits the segment.</summary>
-    public static List<(LogRecord Record, long Offset, long Size)>? Read(Segment segment, long length)
+    /// <summary>The head and then the records, not compressed. Null if there is no index, or it is damaged.</summary>
+    private static ArraySegment<byte>? Load(Segment segment)
     {
         byte[] bytes;
         try
@@ -75,12 +82,26 @@ internal static class SegmentIndex
             return null;
         }
 
-        if (bytes.Length < HeadSize + 4 || BinaryPrimitives.ReadUInt32LittleEndian(bytes) != Magic
-            || BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(4)) != length
-            || BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(bytes.Length - 4)) != Crc32C.Compute(bytes.AsSpan(0, bytes.Length - 4))) return null;
+        var end = bytes.Length - sizeof(uint);
+        if (end < HeadSize || BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(end)) != Crc32C.Compute(bytes.AsSpan(0, end))) return null;
+        var magic = BinaryPrimitives.ReadUInt32LittleEndian(bytes);
+        if (magic == PlainMagic) return new ArraySegment<byte>(bytes, 0, end);
+        const int start = HeadSize + sizeof(int);
+        if (magic != Magic || end < start || BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(HeadSize)) is not (>= 0 and <= int.MaxValue / 2 and var size)) return null;
+        var plain = GC.AllocateUninitializedArray<byte>(HeadSize + size);
+        bytes.AsSpan(0, HeadSize).CopyTo(plain);
+        if (!Compression.TryDecompress(bytes.AsSpan(start, end - start), plain.AsSpan(HeadSize))) return null;
+        return plain;
+    }
 
-        var records = new List<(LogRecord, long, long)>(BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(12)));
-        var rest = bytes.AsSpan(HeadSize, bytes.Length - HeadSize - 4);
+    /// <summary>Null if there is none that fits the segment.</summary>
+    public static List<(LogRecord Record, long Offset, long Size)>? Read(Segment segment, long length) => Load(segment) is { } bytes ? Read(segment, length, bytes) : null;
+
+    private static List<(LogRecord Record, long Offset, long Size)>? Read(Segment segment, long length, ReadOnlySpan<byte> bytes)
+    {
+        if (BinaryPrimitives.ReadInt64LittleEndian(bytes[4..]) != length) return null;
+        var records = new List<(LogRecord, long, long)>(BinaryPrimitives.ReadInt32LittleEndian(bytes[12..]));
+        var rest = bytes[HeadSize..];
         long end = 0;
         while (rest.Length > 12)
         {
@@ -97,13 +118,13 @@ internal static class SegmentIndex
         try
         {
             var last = new byte[LogRecord.HeaderSize];
-            if (RandomAccess.Read(segment.Handle, last, records[^1].Item2) == last.Length && Crc32C.Compute(last) == BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(16))) return records;
+            if (RandomAccess.Read(segment.Handle, last, records[^1].Item2) == last.Length && Crc32C.Compute(last) == BinaryPrimitives.ReadUInt32LittleEndian(bytes[16..])) return records;
 
             // It may be that header that is damaged. No two segments have a record in common, so any other one tells too.
             var place = HeadSize;
             foreach (var (record, offset, size) in records)
             {
-                var header = bytes.AsSpan(place + 12, (int)(size - record.InlineLength));
+                var header = bytes.Slice(place + 12, (int)(size - record.InlineLength));
                 var stored = new byte[header.Length];
                 if (RandomAccess.Read(segment.Handle, stored, offset) == stored.Length && header.SequenceEqual(stored)) return records;
                 place += 12 + header.Length;
@@ -123,12 +144,10 @@ internal static class SegmentIndex
     /// </summary>
     public static int? Repair(Segment segment)
     {
-        if (Read(segment, segment.Size) is null) return null;
-        var bytes = File.ReadAllBytes(PathOf(segment));
-        if (Crc32C.Compute(bytes.AsSpan(0, bytes.Length - 4)) != BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(bytes.Length - 4))) return null;
+        if (Load(segment) is not { } bytes || Read(segment, segment.Size, bytes) is null) return null;
         var window = new Drive.Window(segment.Handle);
         var repaired = 0;
-        for (var place = HeadSize; place < bytes.Length - 4;)
+        for (var place = HeadSize; place < bytes.Count;)
         {
             var offset = BinaryPrimitives.ReadInt64LittleEndian(bytes.AsSpan(place));
             var header = bytes.AsSpan(place + 12, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(place + 8)));

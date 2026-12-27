@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Diagnostics;
 using System.Collections.Concurrent;
+using System.IO.Compression;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
@@ -60,6 +61,7 @@ public sealed partial class StorageEngine : IAsyncDisposable
             var forgotten = engine.Recover();
             engine.LoadDictionaries();
             engine.SaveState(state);
+            foreach (var drive in drives) drive.UseNewestFormat(); // Now that all of them could be read.
             foreach (var drive in drives) drive.Start();
             foreach (var (drive, record) in forgotten)
             {
@@ -615,15 +617,17 @@ public sealed partial class StorageEngine : IAsyncDisposable
         }
     }
 
+    /// <param name="frame">The data compressed, if the caller has done that already.</param>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<(FileEntry, bool)> PutInlineAsync(
-        ProjectIndex index, Guid project, string path, string contentType, ReadOnlyMemory<byte> data, PutOptions options)
+        ProjectIndex index, Guid project, string path, string contentType, ReadOnlyMemory<byte> data, PutOptions options, ReadOnlyMemory<byte> frame = default)
     {
         var hash = Hash(data.Span);
         CheckHash(hash, options);
         if (options.SkipUnchanged && IsSame(index.Find(path), hash, contentType) && await KeepUnchangedAsync(index, project, path, contentType, hash, options) is { } same) return (same, false);
-        var compressed = Compress(project, contentType, data.Span, out var compressedLength);
-        var stored = compressed is null ? data : compressed.AsMemory(0, compressedLength);
+        var compressedLength = frame.Length;
+        var compressed = frame.IsEmpty ? Compress(project, contentType, data.Span, out compressedLength) : null;
+        var stored = compressed is not null ? compressed.AsMemory(0, compressedLength) : frame.IsEmpty ? data : frame;
         try
         {
             return await CommitAsync(index, PickDrives(stored.Length), options, new LogRecord
@@ -655,7 +659,11 @@ public sealed partial class StorageEngine : IAsyncDisposable
         var id = Guid.CreateVersion7();
         IReadOnlyList<Drive> drives = PickDrives(start.Length);
 
-        var buffer = ArrayPool<byte>.Shared.Rent(Math.Max(start.Length, SmallUploadBuffer));
+        // What compresses well is read up to a whole chunk, as it may then fit into a segment.
+        var compress = Compression.IsWorthwhile(contentType, start.Span, _options.CompressionLevel);
+        var buffer = ArrayPool<byte>.Shared.Rent(Math.Max(start.Length, compress ? ChunkedFile.ChunkSize : SmallUploadBuffer));
+        byte[]? frame = null;
+        var frameLength = 0;
         var fast = false;
         var committed = false;
         using var reservation = new Reservation(index);
@@ -672,7 +680,14 @@ public sealed partial class StorageEngine : IAsyncDisposable
                 read = await FillAsync(read);
             }
 
-            var compress = Compression.IsWorthwhile(contentType, start.Span, _options.CompressionLevel);
+            if (compress && read < ChunkedFile.ChunkSize)
+            {
+                if (read > options.MaxLength) throw TooLarge(options);
+                frame = ArrayPool<byte>.Shared.Rent((int)ZstandardEncoder.GetMaxCompressedLength(read));
+                if (!Compression.TryCompressChunk(buffer.AsSpan(0, read), frame, out frameLength, _options.CompressionLevel, slowClient: !fast)) throw new InvalidOperationException("Compressing a file failed.");
+                if (frameLength <= _options.InlineLimit) return await PutInlineAsync(index, project, path, contentType, buffer.AsMemory(0, read), options, frame.AsMemory(0, frameLength));
+            }
+
             BlobHash hash;
             long length, storedLength;
             using (var writer = new LargeFileWriter(drives, project, id, compress, _options.CompressionLevel))
@@ -682,7 +697,8 @@ public sealed partial class StorageEngine : IAsyncDisposable
                     if (writer.Length + read > options.MaxLength) throw TooLarge(options);
                     reservation.Resize(options.Quota, writer.Length + read, index.Find(path));
                     writer.SlowClient = !fast;
-                    await writer.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                    if (frame is null) await writer.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+                    else await writer.WriteOnlyChunkAsync(buffer.AsMemory(0, read), frame.AsMemory(0, frameLength), cancellationToken);
                     var size = fast ? LargeUploadBuffer : SmallUploadBuffer;
                     if (buffer.Length != size)
                     {
@@ -731,6 +747,7 @@ public sealed partial class StorageEngine : IAsyncDisposable
         finally
         {
             ArrayPool<byte>.Shared.Return(buffer);
+            if (frame is not null) ArrayPool<byte>.Shared.Return(frame);
             if (!committed)
                 foreach (var drive in drives) drive.DeleteExternal(project, id);
         }

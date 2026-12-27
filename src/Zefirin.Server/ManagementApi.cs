@@ -9,6 +9,17 @@ internal static class ManagementApi
 {
     public const int MaxSignedSeconds = 30 * 24 * 3600;
 
+    // Deleting a key doesn't end the URLs it was used for, so those of keys that don't manage the project end soon by themselves.
+    public const int MaxSignedSecondsWithoutAdmin = 3600;
+
+    /// <summary>Null if a URL may be valid for this long.</summary>
+    internal static IResult? CheckExpiry(HttpContext http, int seconds)
+    {
+        if (seconds is < 1 or > MaxSignedSeconds) return Errors.Invalid($"expiresIn must be between 1 and {MaxSignedSeconds} seconds.");
+        return seconds > MaxSignedSecondsWithoutAdmin && !Access.IsAdmin(http)
+            ? Errors.Forbidden($"With a key that doesn't have the scope '{KeyScope.Admin}', expiresIn can be at most {MaxSignedSecondsWithoutAdmin} seconds.") : null;
+    }
+
     public static void MapManagementApi(this IEndpointRouteBuilder app)
     {
         app.MapGet("/health", () => TypedResults.Text("ok"));
@@ -247,11 +258,14 @@ internal static class ManagementApi
 
         app.MapPost("/v1/projects/{project}/sign", IResult (HttpContext http, string project, SignRequest request, Catalog catalog, ServerOptions options) =>
         {
-            if (Access.Require(http, catalog, project, KeyScope.Admin, null, out var found) is { } error) return error;
+            // A URL can't do more than the key. Older versions are only for those who may write, as without a signature.
+            var scope = request.Method == "GET" && request.Version is null ? KeyScope.Read : KeyScope.Write;
+            if (Access.Require(http, catalog, project, scope, request.Path, out var found) is { } error) return error;
+            if (request.Path is null) return Errors.Invalid("The path is missing.");
             if (UrlSignature.Check(request) is { } wrong) return Errors.Invalid(wrong);
             var problem = request.IsPrefix ? Validation.CheckPrefix(request.Path) : Validation.CheckPath(request.Path);
             if (problem is not null) return Errors.Invalid(problem);
-            if (request.ExpiresIn > MaxSignedSeconds) return Errors.Invalid($"expiresIn must be between 1 and {MaxSignedSeconds} seconds.");
+            if (CheckExpiry(http, request.ExpiresIn) is { } tooLong) return tooLong;
             if (request.ContentType is { } type && !Validation.IsContentType(type)) return Errors.Invalid("The content type is not valid.");
             if (found.SigningKeys.Count == 0) return Errors.Create(409, "no_signing_key", "The project has no signing key. Create one first.");
 

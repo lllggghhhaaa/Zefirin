@@ -22,11 +22,15 @@ public sealed record ImageJob(
 
     /// <summary>For workers started with a library for JPEG XL. Unpacking gets the length of the JPEG as Width.</summary>
     public const string JpegTest = "jpeg-test", JpegPack = "jpeg-pack", JpegUnpack = "jpeg-unpack";
+
+    /// <summary>Not for images: says what the sandbox doesn't prevent. Position is a file outside of it.</summary>
+    public const string SandboxTest = "sandbox-test";
 }
 
 /// <param name="Error">Set if the image could not be processed; fit to show to the client.</param>
 /// <param name="SourceWidth">Size of the original, after turning it upright.</param>
-public sealed record ImageJobResult(string? Error, string ContentType, int Width, int Height, int SourceWidth, int SourceHeight);
+/// <param name="MaxPixels">Set if the image has more pixels than this, which was the limit.</param>
+public sealed record ImageJobResult(string? Error, string ContentType, int Width, int Height, int SourceWidth, int SourceHeight, long? MaxPixels = null);
 
 [JsonSerializable(typeof(ImageJob))]
 [JsonSerializable(typeof(ImageJobResult))]

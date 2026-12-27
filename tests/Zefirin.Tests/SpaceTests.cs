@@ -256,6 +256,21 @@ public sealed class SpaceTests : StorageTestBase
         Assert.All(indexes, i => Assert.True(File.Exists(Path.ChangeExtension(i, ".seg"))));
         await using (var engine = await Open(options)) Check(engine);
 
+        // Earlier versions didn't compress them.
+        static byte[] AsBefore(byte[] index)
+        {
+            byte[] plain = [.. index[..20], .. new byte[BitConverter.ToInt32(index, 20)], .. new byte[4]];
+            Assert.True(Compression.TryDecompress(index.AsSpan(24, index.Length - 28), plain.AsSpan(20, plain.Length - 24)));
+            "CRI1"u8.CopyTo(plain);
+            BitConverter.TryWriteBytes(plain.AsSpan(plain.Length - 4), Crc32C.Compute(plain.AsSpan(0, plain.Length - 4)));
+            Assert.True(plain.Length > index.Length);
+            return plain;
+        }
+
+        foreach (var index in indexes) await File.WriteAllBytesAsync(index, AsBefore(await File.ReadAllBytesAsync(index)));
+        await using (var engine = await Open(options)) Check(engine);
+        Assert.All(indexes, i => Assert.Equal("CRI1"u8, File.ReadAllBytes(i).AsSpan(0, 4))); // They were used, not made anew.
+
         // Damaged, cut off, of another segment: then the segment itself is read.
         var bytes = await File.ReadAllBytesAsync(indexes[0]);
         bytes[bytes.Length / 2] ^= 1;

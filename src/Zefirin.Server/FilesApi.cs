@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Zefirin.Contracts;
 using Zefirin.Imaging;
 using Zefirin.Storage;
@@ -178,8 +179,10 @@ internal static class FilesApi
 
         // Different bytes need a different tag, or a range could be joined to the wrong ones.
         var tag = new EntityTagHeaderValue($"\"{entry.Hash}{(content.IsZstd ? ZstdTag : "")}\"");
-        return content.Stream is { } stream
-            ? TypedResults.Stream(new DownloadStream(stream, http.Response), type, name, entry.Modified, tag, enableRangeProcessing: true)
+        if (content.Stream is { } stream) return TypedResults.Stream(new DownloadStream(stream, http.Response), type, name, entry.Modified, tag, enableRangeProcessing: true);
+        // Sent at once, all of it would be in memory a second time until a slow client took it.
+        return !content.IsZstd && content.Bytes.Length > DownloadStream.SmallPiece && MemoryMarshal.TryGetArray(content.Bytes, out var bytes)
+            ? new ReleasingResult(TypedResults.Stream(new DownloadStream(new MemoryStream(bytes.Array!, bytes.Offset, bytes.Count, writable: false), http.Response), type, name, entry.Modified, tag, enableRangeProcessing: true), content)
             : new ReleasingResult(TypedResults.Bytes(content.Bytes, type, name, enableRangeProcessing: !content.IsZstd, entry.Modified, tag), content);
     }
 

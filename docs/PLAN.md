@@ -2,7 +2,7 @@
 
 ## Next
 
-1. **macOS**: find out why tests fail there. **Linux**: a stricter sandbox for image workers
+1. **macOS**: find out why tests fail there, and a sandbox for image workers as on Linux
 2. **Real services**: try Amazon S3, R2, Google Cloud, Azure, Cloudflare and Bunny themselves
 3. **JavaScript client**: publish it on npm
 
@@ -14,4 +14,5 @@
 - **Connections** were tested with open source servers (RustFS, SeaweedFS, MinIO for imports and exports, Azurite, OpenSSH), Cloudflare and Bunny only with stand-ins.
 - **Without `SecretsKey`**, the secrets of signing keys, connections, webhooks and CDNs are stored unencrypted. API keys are always stored as hashes only.
 - **Traffic** of the last 10 seconds is not counted after a crash.
+- **As a service**, it runs on Windows and on Linux with systemd only.
 - **macOS** builds, but not all tests pass. On Macs with Intel processors, images can't be processed.

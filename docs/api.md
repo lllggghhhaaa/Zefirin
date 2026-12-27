@@ -9,12 +9,25 @@ Send `Authorization: Bearer <key>`. A key belongs to a project and has the scope
 | `PUT`, `GET`, `HEAD`, `DELETE .../files/{path}` | One file, with ranges and conditional requests |
 | `GET .../files?prefix=&delimiter=/&cursor=&limit=` | List files. `contains=` instead of `delimiter` searches anywhere in the path. |
 | `POST .../batch` | Up to 1,000 operations in one request |
+| `POST .../folders` | Delete, copy or move a whole folder |
 
 - Uploads accept `X-Content-Sha256` (refused if the content differs), `If-None-Match: *` (create only) and `If-Match` (replace only that version).
 - Uploading what a path already has writes nothing: the file keeps its time and version, and webhooks are still sent. Over 64 KB this needs `X-Content-Sha256`. Uploads in parts are always written.
 - Only images (not SVG), audio, video and plain text are shown in the browser. Everything else is downloaded, so uploaded HTML can't run on your domain.
 
 **Batches**: `{"operations": [{"action": "Copy", "path": "a.txt", "to": "b.txt"}, …]}`. Actions are `Info`, `Put` (with `data` in Base64), `Delete`, `Copy` and `Move`; `ifNew` and `ifSha256` set conditions. Each has its own `status` in the answer. They run at the same time, so a path that is changed may appear only once.
+
+**Copying and moving** don't write the content again, however large the file is. Only files in cold storage are fetched and stored here. With [`Deduplicate`](settings.md) off, copies of large files are written too.
+
+**Content that is there already**: `{"action": "Put", "path": "b.iso", "contentType": "…", "sha256": "…"}` without `data` stores a file without sending it, if the project has one with that content. If the status is 404, upload it. Only files that the key may read are found, from 64 KB to 1 GB and not in cold storage. The server reads the file first to make sure that it is good.
+
+**Folders**: `{"action": "Move", "path": "2025/", "to": "archive/2025/"}`; also `Copy`, and `Delete` without `to`. Both end in `/`, and `"to": ""` is the top of the project.
+
+- `"dryRun": true` only counts the files. Try it before you delete.
+- Files at the new place are replaced, unless `"ifNew": true`.
+- One that fails doesn't stop the others. The answer has the numbers `files`, `bytes` and `failed`, and up to 100 `problems`.
+- After about 20 seconds the answer has `next`. Send the same request again with it as `cursor`, until there is none.
+- It goes file by file, so others see it half done meanwhile, and each file sends its own webhook events.
 
 ### Uploads in parts
 
@@ -31,6 +44,8 @@ For large files: over several connections, and they can continue after an interr
 They let a browser upload or download without a key. `POST .../sign` with
 `{"method": "PUT", "path": "images/cat.png", "expiresIn": 600, "maxLength": 5000000, "contentType": "image/png"}`.
 
+- The key needs the scope for what is signed: `Read` for `GET`, `Write` for `PUT`, and it must be allowed to use the path. The project needs a signing key.
+- Up to 30 days are possible, but only one hour with a key that doesn't have the scope `Admin`, as **deleting the key doesn't end the URLs it was used for**. Deleting the signing key does.
 - With `"isPrefix": true` one signature covers every path that starts with `path`.
 - **Use `"ifNew": true` whenever you check what was uploaded.** Otherwise the URL can replace the file until it expires, also after your check. If the file is deleted before that, it can be uploaded again.
 - To sign in your own backend without a request, create a signing key. The .NET client does it with that key; for others, [UrlSignature.cs](../src/Zefirin.Contracts/UrlSignature.cs) describes the signature.
@@ -170,4 +185,6 @@ These take the server's admin key, except the first two.
 | `PATCH /v1/drives/{id}` | `{"emptying": true}` moves its files to the others |
 | `POST`, `DELETE /v1/balance` | Start or stop spreading files evenly |
 | `POST /v1/check` | Check all files for damage now |
+| `GET /v1/updates` | The version, and how the last update went. With `?check=true` it asks GitHub for a new one and lists what to know before installing it. |
+| `POST /v1/updates` | `{"version": "1.2.3", "confirmed": true}` installs it on a server [set up with `install`](operation.md#as-a-service). `confirmed` is needed if there are warnings. |
 | `GET /metrics` | [For Prometheus](operation.md#metrics); also with the `MetricsKey` |

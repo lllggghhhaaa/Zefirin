@@ -61,8 +61,9 @@ internal sealed class LargeFileWriter(IReadOnlyList<Drive> drives, Guid project,
     public IReadOnlyList<Drive> Drives => [.. _files.Select(f => f.Drive)];
 
     private readonly IncrementalHash _sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-    private readonly byte[]? _chunk = compress ? ArrayPool<byte>.Shared.Rent(ChunkedFile.ChunkSize) : null;
-    private readonly byte[]? _frame = compress ? ArrayPool<byte>.Shared.Rent((int)ZstandardEncoder.GetMaxCompressedLength(ChunkedFile.ChunkSize)) : null;
+    // Only for what is compressed here.
+    private byte[]? _chunk;
+    private byte[]? _frame;
     private readonly ArrayBufferWriter<byte> _table = new();
     private int _filled;
 
@@ -76,12 +77,13 @@ internal sealed class LargeFileWriter(IReadOnlyList<Drive> drives, Guid project,
     {
         _sha.AppendData(data.Span);
         Length += data.Length;
-        if (_chunk is null)
+        if (!compress)
         {
             await StoreAsync(data, cancellationToken);
             return;
         }
 
+        _chunk ??= ArrayPool<byte>.Shared.Rent(ChunkedFile.ChunkSize);
         while (data.Length > 0)
         {
             var count = Math.Min(data.Length, ChunkedFile.ChunkSize - _filled);
@@ -91,10 +93,18 @@ internal sealed class LargeFileWriter(IReadOnlyList<Drive> drives, Guid project,
         }
     }
 
+    /// <summary>Writes all of a file that has at most one chunk, which the caller has compressed already.</summary>
+    public async Task WriteOnlyChunkAsync(ReadOnlyMemory<byte> data, ReadOnlyMemory<byte> frame, CancellationToken cancellationToken)
+    {
+        _sha.AppendData(data.Span);
+        Length = data.Length;
+        await StoreFrameAsync(frame, cancellationToken);
+    }
+
     /// <summary>Completes the file and flushes it to the drive.</summary>
     public async Task<BlobHash> FinishAsync(CancellationToken cancellationToken)
     {
-        if (_chunk is not null)
+        if (compress)
         {
             if (_filled > 0) await StoreChunkAsync(cancellationToken);
 
@@ -114,15 +124,21 @@ internal sealed class LargeFileWriter(IReadOnlyList<Drive> drives, Guid project,
 
     private async Task StoreChunkAsync(CancellationToken cancellationToken)
     {
+        _frame ??= ArrayPool<byte>.Shared.Rent((int)ZstandardEncoder.GetMaxCompressedLength(ChunkedFile.ChunkSize));
         if (!Compression.TryCompressChunk(_chunk.AsSpan(0, _filled), _frame, out var size, level, SlowClient))
             throw new InvalidOperationException("Compressing a chunk failed.");
 
-        var entry = _table.GetSpan(ChunkedFile.EntrySize);
-        BinaryPrimitives.WriteInt32LittleEndian(entry, size);
-        BinaryPrimitives.WriteUInt32LittleEndian(entry[4..], Crc32C.Compute(_frame.AsSpan(0, size)));
-        _table.Advance(ChunkedFile.EntrySize);
-        await StoreAsync(_frame.AsMemory(0, size), cancellationToken);
+        await StoreFrameAsync(_frame.AsMemory(0, size), cancellationToken);
         _filled = 0;
+    }
+
+    private async ValueTask StoreFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken cancellationToken)
+    {
+        var entry = _table.GetSpan(ChunkedFile.EntrySize);
+        BinaryPrimitives.WriteInt32LittleEndian(entry, frame.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(entry[4..], Crc32C.Compute(frame.Span));
+        _table.Advance(ChunkedFile.EntrySize);
+        await StoreAsync(frame, cancellationToken);
     }
 
     private async ValueTask StoreAsync(ReadOnlyMemory<byte> data, CancellationToken cancellationToken)

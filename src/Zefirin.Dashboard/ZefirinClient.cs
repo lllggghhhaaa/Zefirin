@@ -31,6 +31,13 @@ public sealed class ZefirinClient(HttpClient http, AuthenticationStateProvider a
 
     public Task SetBalancingAsync(bool balancing) => SendAsync(balancing ? HttpMethod.Post : HttpMethod.Delete, "v1/balance");
 
+    /// <param name="check">Lets the server ask for new versions.</param>
+    public Task<UpdateInfo> UpdatesAsync(bool check) => SendAsync(HttpMethod.Get, check ? "v1/updates?check=true" : "v1/updates", ZefirinJson.Default.UpdateInfo);
+
+    /// <summary>The user has seen the warnings.</summary>
+    public async Task StartUpdateAsync(string version) =>
+        (await SendAsync(HttpMethod.Post, "v1/updates", JsonContent.Create(new StartUpdate(version, Confirmed: true), ZefirinJson.Default.StartUpdate), null, null, false)).Dispose();
+
     public Task<IReadOnlyList<ProjectInfo>> ProjectsAsync() => SendAsync(HttpMethod.Get, "v1/projects", ZefirinJson.Default.IReadOnlyListProjectInfo);
 
     public Task<ProjectInfo> ProjectAsync(string project) => SendAsync(HttpMethod.Get, Url(project), ZefirinJson.Default.ProjectInfo);

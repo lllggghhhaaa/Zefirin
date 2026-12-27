@@ -488,3 +488,6 @@ $RECYCLE.BIN/
 
 # Local data
 /data/
+
+# What the install test uses
+/published/

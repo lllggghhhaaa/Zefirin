@@ -1,6 +1,8 @@
 # Settings
 
-Set them in `appsettings.json`, as arguments (`--Zefirin:Drives:0=data`) or as environment variables, with `__` in place of `:` (`Zefirin__Drives__0=data`).
+Set them in a JSON file, as arguments (`--Zefirin:Drives:0=data`) or as environment variables, with `__` in place of `:` (`Zefirin__Drives__0=data`).
+
+The file is `appsettings.json` beside the program, or better one of your own, which stays when the program is replaced: `--settings /etc/zefirin/settings.json`. Relative folders start at that file then. A server set up with [`install`](operation.md#as-a-service) has one already.
 
 ## Server
 
@@ -14,6 +16,8 @@ Set them in `appsettings.json`, as arguments (`--Zefirin:Drives:0=data`) or as e
 | `Zefirin:MaxFileBytes` | 50 GB | Largest file |
 | `Zefirin:Dashboard` | `true` | `false` leaves only the API |
 | `Zefirin:MetricsKey` | | Key that can read `/metrics` and nothing else |
+| `Zefirin:Updates:Enabled` | `true` | `false` never asks for new versions |
+| `Zefirin:Updates:Source`, `PublicKey` | Zefirin's releases on GitHub | For [releases of your own](development.md#releases) |
 | `Zefirin:Alerts:Url`, `Secret` | | Address that is told about [problems](operation.md#alerts) |
 | `Zefirin:ColdCachePath`, `ColdCacheBytes` | `cold-cache` on the first drive, 10 GB | Cache of files from cold storage |
 | `Logging:LogLevel:Microsoft.AspNetCore.Hosting.Diagnostics` | `None` | `Information` logs every request, which costs some speed |
@@ -36,7 +40,7 @@ These start with `Zefirin:Storage:`.
 | `Deduplicate` | `true` | Store large files with the same content once per project |
 | `VersionDifferences` | `true` | Store older versions as their difference to the next one |
 | `SaveSpaceInterval` | 1 hour | How often to look for such files and for a better dictionary |
-| `InlineLimit` | 64 KB | Files up to this size are packed into segments |
+| `InlineLimit` | 64 KB | Files up to this size are packed into segments. For files smaller than 1 MB, the size after compression counts. |
 | `CompactAt` | 0.7 | Share of garbage at which a segment is compacted. Higher writes less but takes more space. It falls towards 0.4 when the drive gets full. |
 | `WriteThrough` | `false` | [Faster small uploads](#faster-small-uploads) |
 
@@ -44,7 +48,7 @@ These start with `Zefirin:Storage:`.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `Zefirin:Images:Workers` | Half the processors | Images processed at once. Each can take up to 1.5 GB of memory. |
+| `Zefirin:Images:Workers` | Half the processors | Images processed at once. Each can take up to 1.5 GB of memory, on Linux 4 GB for the largest ones. |
 | `Zefirin:Images:CpuPercent` | 100 | Most that all workers together may use, on Windows only |
 | `Zefirin:Images:CachePath`, `CacheBytes` | `image-cache` on the first drive, 10 GB | Cache of processed images |
 | `Zefirin:Images:MaxFileBytes`, `MaxPixels`, `Timeout` | 64 MB, 80 million, 30 seconds | Limits per image |

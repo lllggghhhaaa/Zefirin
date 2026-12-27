@@ -12,7 +12,7 @@ internal sealed class DownloadStream(Stream content, HttpResponse response) : St
 {
     // A piece is in memory twice, here and in the connection, until the client took it. So only clients that are fast get
     // large ones: those that took the last 512 KB within this time.
-    private const int SmallPiece = 128 * 1024;
+    public const int SmallPiece = 128 * 1024;
     private const int LargePiece = 512 * 1024;
     private static readonly TimeSpan Fast = TimeSpan.FromMilliseconds(100);
 

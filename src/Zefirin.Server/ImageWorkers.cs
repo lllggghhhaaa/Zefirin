@@ -48,6 +48,7 @@ internal sealed class ImageWorkers : IAsyncDisposable
     private readonly WindowsJob? _job;
     private readonly CancellationTokenSource _stopping = new();
     private int _waiting, _visitors;
+    private bool _reported;
 
     /// <summary>With those being processed.</summary>
     public int Waiting => Volatile.Read(ref _waiting);
@@ -223,6 +224,7 @@ internal sealed class ImageWorkers : IAsyncDisposable
         foreach (var (name, value) in keep) start.Environment[name] = value;
         start.Environment["TEMP"] = start.Environment["TMP"] = start.Environment["TMPDIR"] = folder;
         start.Environment["DOTNET_EnableDiagnostics"] = "0";
+        if (!Interlocked.Exchange(ref _reported, true)) start.Environment["ZEFIRIN_REPORT"] = "1"; // Whether the sandbox lacks something.
 
         var process = Process.Start(start)!;
         (slot.Process, slot.Jobs) = (process, 0);

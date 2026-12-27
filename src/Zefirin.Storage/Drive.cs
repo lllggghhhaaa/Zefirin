@@ -31,6 +31,7 @@ internal sealed class Drive : IAsyncDisposable
     private static readonly byte[] Zeros = new byte[256 * 1024];
 
     private readonly StorageOptions _options;
+    private int _format;
     private readonly FileStream _lock;
     private readonly ConcurrentDictionary<int, Segment> _segments = new();
     private readonly Channel<Append> _appends = Channel.CreateBounded<Append>(new BoundedChannelOptions(4096) { SingleReader = true });
@@ -141,27 +142,54 @@ internal sealed class Drive : IAsyncDisposable
         {
             // The ID identifies the drive even when it is mounted somewhere else.
             var idPath = Path.Combine(root, "drive.id");
-            if (!File.Exists(idPath))
+            if (new FileInfo(idPath) is not { Exists: true, Length: > 0 }) // An older version could leave it empty in a crash.
             {
                 if (Directory.EnumerateFiles(Path.Combine(root, "segments")).Any())
                     throw new InvalidDataException($"'{idPath}' is missing although the drive holds data.");
-                // Without it the drive would be refused, so it must be there before any data is.
-                using (var file = File.Create(idPath))
-                {
-                    file.Write(Encoding.ASCII.GetBytes(Guid.CreateVersion7().ToString()));
-                    file.Flush(flushToDisk: true);
-                }
-
-                Folders.Flush(root);
+                // Without it the drive would be refused, so it must be there before any data is, and complete.
+                WriteId(root, Guid.CreateVersion7(), options.Format);
             }
 
-            return new Drive(options, root, Guid.Parse(File.ReadAllText(idPath).Trim()), fileLock);
+            var (id, format) = ReadId(idPath);
+            if (format > options.Format) throw new NotSupportedException($"The drive '{root}' was written by a newer version of Zefirin.");
+            return new Drive(options, root, id, fileLock) { _format = format };
         }
         catch
         {
             fileLock.Dispose();
             throw;
         }
+    }
+
+    /// <summary>
+    /// The ID, and in a second line the format of what is on the drive, if it is not the first one. It is in this file
+    /// so that versions which know no formats can't read the ID and leave the drive alone.
+    /// </summary>
+    private static void WriteId(string root, Guid id, int format)
+    {
+        var path = Path.Combine(root, "drive.id");
+        using (var file = File.Create(path + ".tmp"))
+        {
+            file.Write(Encoding.ASCII.GetBytes(format == 1 ? id.ToString() : string.Create(CultureInfo.InvariantCulture, $"{id}\nformat {format}")));
+            file.Flush(flushToDisk: true);
+        }
+
+        File.Move(path + ".tmp", path, overwrite: true);
+        Folders.Flush(root);
+    }
+
+    private static (Guid Id, int Format) ReadId(string path)
+    {
+        var lines = File.ReadAllText(path).Trim().Split('\n');
+        return (Guid.Parse(lines[0].Trim()), lines.Length == 1 ? 1 : int.Parse(lines[1].AsSpan("format ".Length), CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>From now on, versions that don't know the current format refuse the drive. Call it before anything is written in it.</summary>
+    public void UseNewestFormat()
+    {
+        if (_format == _options.Format) return;
+        WriteId(Root, Id, _options.Format);
+        _format = _options.Format;
     }
 
     /* ---- Recovery ---- */

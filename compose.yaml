@@ -3,7 +3,8 @@
 # Sign in with it on http://localhost:8080/dashboard/
 services:
   server:
-    build: .
+    image: ghcr.io/lllggghhhaaa/zefirin
+    build: . # Only for "docker compose build".
     restart: unless-stopped
     ports: [ "127.0.0.1:8080:8080" ] # Put a proxy with HTTPS in front before opening it to others.
     volumes: [ "drive1:/data/drive1" ]

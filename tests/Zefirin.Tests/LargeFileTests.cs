@@ -121,6 +121,29 @@ public sealed class LargeDownloadTests : ApiTestBase
     private const int Size = 20_000_000;
 
     [Fact]
+    public async Task Files_that_are_only_small_when_compressed_arrive_whole_in_parts_and_compressed()
+    {
+        var data = System.Text.Encoding.ASCII.GetBytes(string.Concat(Enumerable.Repeat(CompressionTests.Text(50_000), 14)));
+        (await _admin.PutAsync(Address, new ByteArrayContent(data))).EnsureSuccessStatusCode();
+        for (var i = 0; i < 3; i++) Assert.Equal(data, await _admin.GetByteArrayAsync(Address));
+        foreach (var (from, to) in new (long, long)[] { (0, 0), (1, 699_998), (131_071, 262_145), (650_000, 699_999) })
+        {
+            var response = await _admin.SendAsync(new HttpRequestMessage(HttpMethod.Get, Address) { Headers = { Range = new RangeHeaderValue(from, to) } });
+            Assert.Equal((HttpStatusCode.PartialContent, to - from + 1), (response.StatusCode, response.Content.Headers.ContentLength));
+            Assert.Equal(data[(int)from..((int)to + 1)], await response.Content.ReadAsByteArrayAsync());
+        }
+
+        var packed = await _admin.SendAsync(new HttpRequestMessage(HttpMethod.Get, Address) { Headers = { AcceptEncoding = { new StringWithQualityHeaderValue("zstd") } } });
+        Assert.Equal("zstd", Assert.Single(packed.Content.Headers.ContentEncoding));
+        Assert.True((await packed.Content.ReadAsByteArrayAsync()).Length <= 64 * 1024);
+        var head = await _admin.SendAsync(new HttpRequestMessage(HttpMethod.Head, Address));
+        Assert.Equal(data.Length, head.Content.Headers.ContentLength);
+        var known = await _admin.SendAsync(new HttpRequestMessage(HttpMethod.Get, Address) { Headers = { IfNoneMatch = { head.Headers.ETag! } } });
+        Assert.Equal(HttpStatusCode.NotModified, known.StatusCode);
+        Assert.Equal(data, await _admin.GetByteArrayAsync(Address));
+    }
+
+    [Fact]
     public async Task Large_files_and_their_ranges_arrive_whole_also_at_slow_clients()
     {
         var data = new byte[Size];

@@ -2,6 +2,15 @@ namespace Zefirin.Storage;
 
 public sealed class StorageOptions
 {
+    /// <summary>
+    /// The format this version writes. Raise it when an earlier version would misread what is new: it would take it for
+    /// damage. Whatever has been written since format 1 must stay readable, as files are not rewritten for it.
+    /// </summary>
+    public const int NewestFormat = 1;
+
+    /// <summary>Another one only for tests.</summary>
+    internal int Format { get; init; } = NewestFormat;
+
     /// <summary>One folder per physical drive. New files go to a drive picked by free space.</summary>
     public List<string> Drives { get; set; } = [];
 
@@ -23,7 +32,10 @@ public sealed class StorageOptions
     /// <summary>How fast files are moved between drives. 0 is no limit.</summary>
     public long MoveBytesPerSecond { get; set; } = 100L * 1024 * 1024;
 
-    /// <summary>Files up to this many bytes are packed into segments; larger ones get their own file.</summary>
+    /// <summary>
+    /// Files up to this many bytes are packed into segments; larger ones get their own file. For files smaller than 1 MB,
+    /// the size after compression counts.
+    /// </summary>
     public int InlineLimit { get; set; } = 64 * 1024;
 
     /// <summary>

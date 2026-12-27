@@ -134,8 +134,17 @@ internal sealed class LosslessImages(Catalog catalog, StorageEngine storage, Ima
         // The focus point is for one content, and this is the same picture.
         var hash = new BlobHash();
         if (project.FocusOf(file) is not null) hash = BlobHash.Read(System.Security.Cryptography.SHA256.HashData(made.Data));
-        if (hash != default) MoveFocus(project.Id, file, hash);
-        await storage.PutAsync(project.Id, file.Path, ContentType, new MemoryStream(made.Data), new PutOptions { Precondition = new Precondition(false, [file.Hash]) }, stopping);
+        if (hash != default) MoveFocus(project.Id, file.Path, file.Hash, hash);
+        try
+        {
+            await storage.PutAsync(project.Id, file.Path, ContentType, new MemoryStream(made.Data), new PutOptions { Precondition = new Precondition(false, [file.Hash]) }, stopping);
+        }
+        catch when (hash != default)
+        {
+            MoveFocus(project.Id, file.Path, hash, file.Hash); // The PNG is still there.
+            throw;
+        }
+
         // Keeping the PNG as an older version would take more space than before.
         if (project.KeepPolicy is not null) await storage.PurgeAsync(project.Id, file.Path, file.Version);
         return true;
@@ -147,7 +156,7 @@ internal sealed class LosslessImages(Catalog catalog, StorageEngine storage, Ima
         _kept[file.Hash] = true;
     }
 
-    private void MoveFocus(Guid project, FileEntry file, BlobHash hash) => catalog.Update(project, p =>
-        p.Focus?.GetValueOrDefault(file.Path) is { } focus && focus.Sha256 == file.Hash.ToString()
-            ? p with { Focus = p.Focus.SetItem(file.Path, focus with { Sha256 = hash.ToString() }) } : null);
+    private void MoveFocus(Guid project, string path, BlobHash from, BlobHash to) => catalog.Update(project, p =>
+        p.Focus?.GetValueOrDefault(path) is { } focus && focus.Sha256 == from.ToString()
+            ? p with { Focus = p.Focus.SetItem(path, focus with { Sha256 = to.ToString() }) } : null);
 }

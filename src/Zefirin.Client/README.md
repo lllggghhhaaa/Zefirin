@@ -36,7 +36,7 @@ builder.Services.AddZefirin(options => builder.Configuration.GetSection("Zefirin
 }
 ```
 
-With a signing key, addresses are signed in the app, and the API key doesn't need the scope `Admin`:
+`SignAsync` makes addresses that work without a key. The server signs what the API key itself may do, for up to an hour. With a signing key, they are signed in the app, for as long as you like:
 
 ```csharp
 var upload = await shop.SignAsync(new SignRequest("PUT", "inbox/cat.png", ExpiresIn: 600, MaxLength: 5_000_000, ContentType: "image/png", IfNew: true));
@@ -47,6 +47,8 @@ var upload = await shop.SignAsync(new SignRequest("PUT", "inbox/cat.png", Expire
 - Keep the clock of the app's computer right: the addresses expire by it.
 - Temporary failures are tried again. What the server refuses is a `ZefirinException` with its status and code.
 - `BatchAsync` does up to 1,000 small operations in one request.
+- `DeleteFolderAsync`, `CopyFolderAsync` and `MoveFolderAsync` do it for a whole folder. With `dryRun`, they only count the files.
+- `PutAsync` doesn't send content of 1 MB or more that the project has already. For `PutLargeAsync`, pass `sha256` if you know it.
 - `ProjectAsync` tells how many files the project has and their size, without listing them.
 - `ConfigAsync` and `SetConfigAsync` read and apply the project's settings as one document.
 - `IsWebhookValid` checks that a webhook's message comes from the server.

@@ -50,6 +50,8 @@ public sealed class ServerOptions
 
     public AlertOptions Alerts { get; set; } = new();
 
+    public UpdateOptions Updates { get; set; } = new();
+
     /// <summary>Lets a monitoring system read /metrics, and nothing else. Without it, only the admin key does.</summary>
     public string? MetricsKey { get; set; }
 
@@ -64,6 +66,19 @@ public sealed class ServerOptions
 
     /// <summary>The admin key, if it should not be read from the file admin.key. At least 32 characters.</summary>
     public string? AdminKey { get; set; }
+}
+
+/// <summary>Where new versions come from. Nothing asks for them until someone opens the page for it or runs "update".</summary>
+public sealed class UpdateOptions
+{
+    /// <summary>If false, this server never asks for new versions.</summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>The newest release, as the API of GitHub describes it.</summary>
+    public string Source { get; set; } = "https://api.github.com/repos/lllggghhhaaa/Zefirin/releases/latest";
+
+    /// <summary>For your own releases: the public key they are signed with, as PEM. Defaults to the one built in.</summary>
+    public string? PublicKey { get; set; }
 }
 
 /// <summary>Where to report problems with drives, files, backups, webhooks and CDNs.</summary>

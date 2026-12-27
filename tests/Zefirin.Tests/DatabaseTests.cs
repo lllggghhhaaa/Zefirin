@@ -20,6 +20,13 @@ public sealed class DatabaseTests : ApiTestBase
 
     private Task<HttpResponseMessage> Add(string slug) => _admin.PostAsJsonAsync("/v1/projects", new CreateProject(slug, null));
 
+    [Theory]
+    [InlineData("shop2\n")]
+    [InlineData("shop2\r\n")]
+    [InlineData("Shop2")]
+    [InlineData("-shop2")]
+    public async Task Names_that_would_not_work_in_addresses_are_refused(string slug) => Assert.Equal(HttpStatusCode.BadRequest, await Status(Add(slug)));
+
     private async Task<string> Slugs() => string.Join(",", (await _admin.GetFromJsonAsync("/v1/projects", ZefirinJson.Default.IReadOnlyListProjectInfo))!.Select(p => p.Slug).Order());
 
     [Theory]

@@ -1,5 +1,4 @@
 using Zefirin.Contracts;
-using Zefirin.Server.Adapters;
 using Zefirin.Storage;
 
 namespace Zefirin.Server;
@@ -72,7 +71,6 @@ internal sealed record ApiProblem(int Status, string Error, string Message)
 internal static class BatchApi
 {
     private const int MaxOperations = 1000;
-    private const int AtOnce = 32; // Enough for them to share flushes.
 
     public static void MapBatchApi(this IEndpointRouteBuilder app) => app.MapPost("/v1/projects/{project}/batch", async Task<IResult> (
         HttpContext http, string project, BatchRequest request, Catalog catalog, StorageEngine storage, ServerOptions options, ILogger<BatchRequest> logger) =>
@@ -97,95 +95,45 @@ internal static class BatchApi
         FileTraffic.SetOperation(http, FileOperation.Batch);
         FileTraffic.SetReceived(http, operations.Sum(o => (long)(o.Data?.Length ?? 0)));
         var results = new BatchResult[operations.Count];
-        await Parallel.ForEachAsync(Enumerable.Range(0, operations.Count), new ParallelOptions { MaxDegreeOfParallelism = AtOnce, CancellationToken = http.RequestAborted }, async (i, stopping) =>
-        {
-            try
-            {
-                results[i] = await RunAsync(operations[i], stopping);
-            }
-            catch (StorageException e)
-            {
-                var problem = ApiProblem.From(e);
-                if (problem.Status >= 500) logger.LogError(e, "Storage error");
-                results[i] = Failed(problem);
-            }
-            catch (Exception e) when (e is AdapterException or IOException && !stopping.IsCancellationRequested)
-            {
-                // The others must not fail with a file that can't be fetched.
-                logger.LogWarning(e, "A file could not be fetched from another storage");
-                results[i] = new BatchResult(502, null, "origin_failed", "The file could not be fetched from the storage it is in.");
-            }
-        });
+        var files = new FileOperations(http, found, identity is { Admin: true } or { Scope: KeyScope.Admin }, storage, options, logger);
+        await Parallel.ForEachAsync(Enumerable.Range(0, operations.Count), new ParallelOptions { MaxDegreeOfParallelism = FileOperations.AtOnce, CancellationToken = http.RequestAborted },
+            async (i, stopping) => results[i] = await files.TryAsync(() => RunAsync(operations[i], stopping), stopping));
         return TypedResults.Ok(new BatchResponse(results));
 
         async Task<BatchResult> RunAsync(BatchOperation o, CancellationToken stopping)
         {
-            var isAdmin = identity is { Admin: true } or { Scope: KeyScope.Admin };
-            if (!Enum.IsDefined(o.Action)) return Invalid("Unknown action.");
-            if (Access.Refusal(identity, project, o.Action is BatchAction.Info or BatchAction.Copy ? KeyScope.Read : KeyScope.Write, o.Path) is { } refusal) return new BatchResult(403, null, "forbidden", refusal);
+            if (!Enum.IsDefined(o.Action)) return FileOperations.Invalid("Unknown action.");
+            if (Access.Refusal(identity, project, o.Action is BatchAction.Info or BatchAction.Copy ? KeyScope.Read : KeyScope.Write, o.Path) is { } refusal) return Forbidden(refusal);
             if (o.Action is BatchAction.Copy or BatchAction.Move)
             {
-                if (o.To is null) return Invalid("'to' is missing.");
-                if (Access.Refusal(identity, project, KeyScope.Write, o.To) is { } denied) return new BatchResult(403, null, "forbidden", denied);
+                if (o.To is null) return FileOperations.Invalid("'to' is missing.");
+                if (Access.Refusal(identity, project, KeyScope.Write, o.To) is { } denied) return Forbidden(denied);
             }
 
-            BlobHash? expected = null;
-            if (o.IfSha256 is not null)
-            {
-                if (!BlobHash.TryParse(o.IfSha256, out var hash)) return Invalid("ifSha256 must have 64 hex digits.");
-                expected = hash;
-            }
-
-            var condition = expected is { } only ? new Precondition(false, [only]) : Precondition.None;
+            if (!TryRead(o.IfSha256, out var expected)) return FileOperations.Invalid("ifSha256 must have 64 hex digits.");
             switch (o.Action)
             {
                 case BatchAction.Info:
-                    return storage.Find(found.Id, o.Path) is not { } file ? Missing() : expected is not null && file.Hash != expected ? Changed() : Ok(file, false);
+                    return files.Info(o.Path, expected);
                 case BatchAction.Delete:
-                    if (Rules.CheckDelete(found, isAdmin, o.Path) is { } kept) return Failed(kept);
-                    return await storage.DeleteAsync(found.Id, o.Path, condition) ? new BatchResult(204) : Missing();
+                    return await files.DeleteAsync(o.Path, expected);
                 case BatchAction.Put:
-                    if (o.Data is null) return Invalid("'data' is missing.");
-                    if (o.IfNew && expected is not null) return Invalid("Use either ifNew or ifSha256.");
-                    return await StoreAsync(o.Path, string.IsNullOrEmpty(o.ContentType) ? "application/octet-stream" : o.ContentType, new MemoryStream(o.Data), null, o.IfNew ? new Precondition(true, null) : condition, stopping);
+                    if (!TryRead(o.Sha256, out var hash)) return FileOperations.Invalid("sha256 must have 64 hex digits.");
+                    if (o.Data is null && hash is null) return FileOperations.Invalid("Either 'data' or 'sha256' is needed.");
+                    if (o.IfNew && expected is not null) return FileOperations.Invalid("Use either ifNew or ifSha256.");
+                    return await files.PutAsync(o.Path, string.IsNullOrEmpty(o.ContentType) ? "application/octet-stream" : o.ContentType, o.Data, hash, o.IfNew, expected, identity.Prefix ?? "", stopping);
                 default:
-                    if (o.Action == BatchAction.Move && Rules.CheckDelete(found, isAdmin, o.Path) is { } stays) return Failed(stays);
-                    if (await storage.OpenAsync(found.Id, o.Path, cancellationToken: stopping) is not { } source) return Missing();
-                    await using (source.Stream)
-                    {
-                        if (expected is not null && source.Entry.Hash != expected) return Changed();
-                        await using var bytes = source.Stream is null ? new MemoryStream(source.Bytes.ToArray()) : null;
-                        var stored = await StoreAsync(o.To!, source.Entry.ContentType, source.Stream ?? bytes!, source.Entry.Hash, o.IfNew ? new Precondition(true, null) : Precondition.None, stopping);
-                        if (o.Action == BatchAction.Copy || stored.Status >= 300) return stored;
-                    }
-
-                    // Only what was copied: a new version uploaded meanwhile stays.
-                    try
-                    {
-                        await storage.DeleteAsync(found.Id, o.Path, new Precondition(false, [source.Entry.Hash]));
-                    }
-                    catch (StorageException e) when (e.Error == StorageError.PreconditionFailed)
-                    {
-                    }
-
-                    return Ok(storage.Find(found.Id, o.To!) ?? source.Entry with { Path = o.To! }, false);
+                    return await files.CopyAsync(o.Path, o.To!, o.Action == BatchAction.Move, o.IfNew, expected, stopping);
             }
         }
 
-        async Task<BatchResult> StoreAsync(string path, string type, Stream content, BlobHash? hash, Precondition condition, CancellationToken stopping)
-        {
-            if (Validation.CheckPath(path) is { } problem) return Invalid(problem);
-            if (!Validation.IsContentType(type)) return Invalid("The content type is not valid.");
-            var max = options.MaxFileBytes;
-            if (Rules.CheckWrite(found, identity is { Admin: true } or { Scope: KeyScope.Admin }, storage, path, type, ref max, ref condition) is { } refused) return Failed(refused);
-            var (entry, created) = await storage.PutAsync(found.Id, path, type, content, new PutOptions { MaxLength = max, ExpectedHash = hash, Quota = found.Quota, Precondition = condition, SkipUnchanged = true }, stopping);
-            return Ok(entry, created);
-        }
+        static BatchResult Forbidden(string message) => new(403, null, "forbidden", message);
 
-        BatchResult Ok(FileEntry file, bool created) => new(created ? 201 : 200, FilesApi.Info(http, options, found, file));
-        static BatchResult Failed(ApiProblem p) => new(p.Status, null, p.Error, p.Message);
-        static BatchResult Invalid(string message) => new(400, null, "invalid", message);
-        static BatchResult Missing() => new(404, null, "not_found", "There is no such file.");
-        static BatchResult Changed() => new(412, null, "precondition_failed", "The file has another content.");
+        static bool TryRead(string? text, out BlobHash? hash)
+        {
+            var valid = BlobHash.TryParse(text, out var read);
+            hash = valid ? read : null;
+            return valid || text is null;
+        }
     }).WithMetadata(FileTraffic.Instance);
 }

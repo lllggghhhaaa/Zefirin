@@ -97,10 +97,8 @@ internal static class UploadsApi
         uploads.MapPost("{id:guid}/sign", IResult (
             HttpContext http, string project, Guid id, SignParts request, Catalog catalog, StorageEngine storage, ServerOptions options) =>
         {
-            if (Access.Require(http, catalog, project, KeyScope.Admin, null, out var found) is { } error) return error;
-            if (storage.FindUpload(found.Id, id) is null) return NotFound();
-            if (request.ExpiresIn is < 1 or > ManagementApi.MaxSignedSeconds)
-                return Errors.Invalid($"expiresIn must be between 1 and {ManagementApi.MaxSignedSeconds} seconds.");
+            if (Require(http, catalog, storage, project, id, out var found, out _) is { } error) return error;
+            if (ManagementApi.CheckExpiry(http, request.ExpiresIn) is { } tooLong) return tooLong;
             if (found.SigningKeys.Count == 0) return Errors.Create(409, "no_signing_key", "The project has no signing key. Create one first.");
 
             var expires = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds() + request.ExpiresIn);

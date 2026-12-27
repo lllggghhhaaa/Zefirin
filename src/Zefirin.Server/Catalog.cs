@@ -114,10 +114,10 @@ public sealed class Catalog : IDisposable
 
     /// <summary>Reads the newest catalog in these folders, or begins a new one. Nothing is written before UseFolders, except a new admin key.</summary>
     /// <param name="adminKey">Null for the one in the file admin.key, which is created if there is none.</param>
-    internal static Catalog Open(IReadOnlyList<string> folders, ILogger logger, SecretBox? secrets = null, string? adminKey = null)
+    internal static Catalog Open(IReadOnlyList<string> folders, ILogger logger, SecretBox? secrets = null, string? adminKey = null, IReadOnlyList<Action<Database.Change>>? steps = null)
     {
         secrets ??= new SecretBox(null);
-        var database = Database.Open(folders, logger);
+        var database = Database.Open(folders, logger, steps);
         try
         {
             if (database is null)
@@ -160,7 +160,11 @@ public sealed class Catalog : IDisposable
     {
         lock (_lock)
         {
-            var usable = Database.UseFolders(folders);
+            // Copies cost space, so there is one only for those who have backups.
+            var hasBackups = _byId.Values.Any(p => p.Backups is { Count: > 0 });
+            if (Database.UpgradedFrom is { } format && !hasBackups)
+                _logger.LogWarning("The database is upgraded from format {Old} to {New}. No project has a backup, so no copy is kept, and earlier versions of Zefirin can't be used any more", format, Database.NewestFormat);
+            var usable = Database.UseFolders(folders, keepOlder: hasBackups);
             foreach (var folder in usable)
             {
                 try

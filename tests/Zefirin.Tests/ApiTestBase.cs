@@ -7,6 +7,7 @@ using System.Text;
 using Zefirin.Contracts;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -33,6 +34,7 @@ public abstract class ApiTestBase : IAsyncLifetime
     protected int _copies = 1;
     protected string? _abandoned;
     protected readonly Dictionary<string, string?> _settings = [];
+    protected Action<IServiceCollection> _replace = _ => { };
 
     public async Task InitializeAsync()
     {
@@ -91,7 +93,7 @@ public abstract class ApiTestBase : IAsyncLifetime
         {
             settings["Zefirin:Images:WorkerPath"] = ProgramPath("Zefirin.ImageWorker");
             settings["Zefirin:DashboardPath"] = Path.Combine(AppContext.BaseDirectory.Replace(Path.Combine("tests", "Zefirin.Tests"), Path.Combine("src", "Zefirin.Server")), "dashboard");
-            _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(host => settings.Aggregate(host, (h, s) => h.UseSetting(s.Key, s.Value)).UseEnvironment("Testing"));
+            _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(host => settings.Aggregate(host, (h, s) => h.UseSetting(s.Key, s.Value)).UseEnvironment("Testing").ConfigureTestServices(_replace));
             _factory.CreateClient(); // Starts it, which creates the admin key.
         }
 

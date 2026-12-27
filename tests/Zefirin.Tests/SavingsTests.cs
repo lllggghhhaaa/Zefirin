@@ -82,7 +82,7 @@ public sealed class SavingsTests : StorageTestBase
         await using var reopened = await StorageEngine.OpenAsync(Options());
         if (size > 65536)
         {
-            Flip(File.OpenHandle(Directory.GetFiles(Path.Combine(_root, "d0", "files"), "*", SearchOption.AllDirectories).Single(), FileMode.Open, FileAccess.ReadWrite), true);
+            Flip(File.OpenHandle(Directory.GetFiles(Path.Combine(_root, "d0", "files"), "*", SearchOption.AllDirectories).Single(), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete), true);
         }
         else
         {

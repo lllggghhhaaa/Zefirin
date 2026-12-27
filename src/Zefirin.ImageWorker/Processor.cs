@@ -53,7 +53,11 @@ internal static class Processor
     {
         // From the header, before anything is unpacked: a small file can claim to be gigantic.
         var info = new MagickImageInfo(data, new MagickReadSettings { Format = format });
-        if (IsTooLarge(info, job)) return Failed($"The image has more than {job.MaxPixels / 1_000_000} million pixels or a side over {MaxSide}.");
+        if (IsTooLarge(info, job))
+        {
+            var (failed, none) = Failed($"The image has more than {job.MaxPixels / 1_000_000} million pixels or a side over {MaxSide}.");
+            return (failed with { MaxPixels = job.MaxPixels }, none);
+        }
 
         if (job.Animated && job.Format != ImageJob.Info && format is MagickFormat.Gif or MagickFormat.WebP && Animate(job, data, format, info) is { } animated) return animated;
 

@@ -445,6 +445,35 @@ public sealed record TrafficMinute(DateTimeOffset Time, long Requests, long Erro
 /// <param name="Median">In milliseconds, until all of the content was sent; so it depends on the client's connection too.</param>
 public sealed record OperationStats(string Name, long Requests, long Refused, long Errors, double? Median, double? P95);
 
+public enum UpdateState
+{
+    /// <summary>Asked for, but the updater has not started yet.</summary>
+    Waiting,
+    Downloading,
+    /// <summary>The server stops, and the new version starts.</summary>
+    Installing,
+    Completed,
+    /// <summary>The version from before runs, unless Error says otherwise.</summary>
+    Failed,
+}
+
+/// <param name="From">The version from before.</param>
+public sealed record UpdateStatus(string Version, string? From, UpdateState State, DateTimeOffset Changed, string? Error = null);
+
+/// <param name="Notes">As GitHub has them, in Markdown. They are not signed, so show them as text only.</param>
+/// <param name="ChangesData">It stores something in another way, so the version from before can't be used again.</param>
+public sealed record ReleaseInfo(string Version, DateTimeOffset Published, string Notes, string Url, bool ChangesData);
+
+/// <param name="Version">The one that runs.</param>
+/// <param name="Newer">Only if it was asked to check, and there is one.</param>
+/// <param name="Obstacle">Why the server can't install it by itself, and what to do instead. Null if it can.</param>
+/// <param name="Warnings">What to know before the update. It then has to be confirmed.</param>
+/// <param name="Status">Of the last update; null if there was none.</param>
+public sealed record UpdateInfo(string Version, ReleaseInfo? Newer, string? Obstacle, IReadOnlyList<string> Warnings, UpdateStatus? Status);
+
+/// <param name="Confirmed">The warnings were read.</param>
+public sealed record StartUpdate(string Version, bool Confirmed = false);
+
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UseStringEnumConverter = true,
@@ -461,6 +490,8 @@ public sealed record OperationStats(string Name, long Requests, long Refused, lo
 [JsonSerializable(typeof(FocusPoint))]
 [JsonSerializable(typeof(BatchRequest))]
 [JsonSerializable(typeof(BatchResponse))]
+[JsonSerializable(typeof(FolderRequest))]
+[JsonSerializable(typeof(FolderResult))]
 [JsonSerializable(typeof(Connection))]
 [JsonSerializable(typeof(IReadOnlyList<ProjectConnection>))]
 [JsonSerializable(typeof(CreateTransfer))]
@@ -495,4 +526,6 @@ public sealed record OperationStats(string Name, long Requests, long Refused, lo
 [JsonSerializable(typeof(SignRequest))]
 [JsonSerializable(typeof(SignedUrl))]
 [JsonSerializable(typeof(ServerStats))]
+[JsonSerializable(typeof(UpdateInfo))]
+[JsonSerializable(typeof(StartUpdate))]
 public sealed partial class ZefirinJson : JsonSerializerContext;

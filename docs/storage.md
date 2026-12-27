@@ -1,6 +1,6 @@
 # How it stores files
 
-**Files.** Small files are appended to segment files; large ones are files of their own. The log in the segments is the source of truth. The index is in memory, about 210 bytes per file, and is rebuilt quickly at the start from small index files.
+**Files.** Small files, and those smaller than 1 MB that compression makes small, are appended to segment files; large ones are files of their own. The log in the segments is the source of truth. The index is in memory, about 210 bytes per file, and is rebuilt quickly at the start from small index files.
 
 **Confirmed means on disk.** Uploads that arrive together share one flush, which is where the speed comes from. If a flush fails, the drive becomes read-only until a restart.
 
@@ -19,13 +19,22 @@ Unless it says otherwise, clients don't notice any of this: hashes, sizes and ra
 - **JPEG XL** for JPEGs of 16 KB to 16 MB if `JxlLibrary` is set, about a fifth smaller. This happens only after checking that it gives back exactly the same file.
 - **PNGs as JPEG XL** if the project wants it, often about half the size. Here clients do notice: the pixels stay the same, but not the file. See [the API](api.md#pngs-as-jpeg-xl).
 - **Differences** for older versions of up to 16 MB, if that at least halves them. If a version is damaged, older ones that need it can't be read either; with two copies it is repaired.
-- **Same content once** for large files within a project.
+- **Same content once** for files within a project that are files of their own. Copies share it from the start, others after a while.
 
 Uploads in parts are compressed as they arrive if `partSize` is a whole number of megabytes, like the default. Otherwise they are written twice.
 
 ## Images
 
-They are processed by separate programs that get no keys. On Windows these also have a memory limit and can't change files outside their own temporary folder. Elsewhere there is only a time limit, so run the server in a container with a memory limit.
+They are processed by separate programs that get no keys and have a time limit. What else they can't do depends on the system:
+
+| | Windows | Linux | macOS |
+|---|---|---|---|
+| Memory for each | 1.5 GB | 4 GB | No limit |
+| Change files | Only in a temporary folder of their own | The same | Yes |
+| Read files | Yes | Only that folder, .NET and the system's libraries | Yes |
+| Use the network, start programs, reach other processes | Yes | No | Yes |
+
+On Linux, the files need a kernel with Landlock (5.13 or later, if the distribution turned it on), and the rest seccomp, on x64 and ARM64. If one is missing, the server says so in its log with the first image and goes on without it. Both also work in containers. Because of the memory, give the server a container with a limit of its own.
 
 ## Memory
 

@@ -41,6 +41,18 @@ try {
   assert.equal(progress, large.length);
   assert.ok(large.equals(Buffer.from(await (await files.get('large')).arrayBuffer())));
 
+  const sha256 = (await files.info('large')).sha256;
+  assert.equal((await files.putKnown('known', sha256)).sha256, sha256);
+  assert.equal(await files.putKnown('known', '0'.repeat(64)), null);
+  progress = 0;
+  await files.putLarge('known2', new Blob([large]), { sha256, onProgress: sent => progress = sent });
+  await files.put('known3', large);
+  assert.equal(progress, 0);
+  await files.copyFolder('b/', 'c/d/');
+  assert.deepEqual(await files.deleteFolder('c/', { dryRun: true }), { files: 1, bytes: 5, failed: 0, problems: [] });
+  assert.equal((await files.moveFolder('c/', 'b/', { ifNew: true })).files, 1);
+  assert.equal((await files.deleteFolder('b/d/')).files, 1);
+
   await admin('POST', '/v1/projects/js-test/signing-keys');
   const signed = await files.sign({ path: 'b/2', expiresIn: 60 });
   assert.equal(await (await fetch(signed.url)).text(), 'hello');

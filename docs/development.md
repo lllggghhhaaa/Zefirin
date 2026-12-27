@@ -24,9 +24,24 @@ Some tests run only if you set these variables:
 | `ZEFIRIN_TEST_CONNECTIONS` | A JSON file with connections as in the [API](api.md#connections), `{"name": {"type": "s3", …}}`, to try real services. Use an empty bucket or folder. |
 | `ZEFIRIN_TEST_SERVER` | Path of a published `Zefirin.Server.exe`, which the API tests then use. Tests that look inside the server fail then: 31, the same for a normal and a native build. |
 
+`tests/install.py` installs, updates and uninstalls the service for real. It changes the computer, so it runs in CI.
+
+## Changing what is stored
+
+Files and databases of all earlier versions must stay readable. If an earlier version could misread something new:
+
+- **Database**: change the schema and add a step to `Steps` in `Database.cs`, which makes the new format from the one before. Each start applies the steps that are missing.
+- **Drives**: raise `NewestFormat` in `StorageOptions.cs`. Earlier versions then refuse the drive. Nothing rewrites old files; if a format ever needs that, it has to be done in the background.
+
 ## Releases
 
-Raise `Version` in `Directory.Build.props` and push a tag with the same number, such as `v0.1.0`. This publishes the Docker image and the downloads. The packages are published by hand:
+1. Raise `Version` in `Directory.Build.props`, and in `clients/javascript/package.json`, and push a tag with the same number, such as `v0.1.0`. This publishes the Docker image and makes a draft of the release with the downloads.
+2. Sign and publish the draft on your own computer: `dotnet run tools/release.cs sign v0.1.0 <key file>`. It needs the GitHub CLI. Without it, download `release.json` from the draft, run `sign-file release.json <key file>` instead, add the new `release.json.sig` to the draft, and publish it there.
+3. Add a data folder of the new version to `tests/Zefirin.Tests/Data`, so that later ones are tested with it.
+
+Servers install only what is signed. Make the key once with `dotnet run tools/release.cs key <file outside of the repository>` and commit the public half. **Keep the key and its password off GitHub**: they are what protects servers if somebody takes over the account. Without them, servers can't be updated from the dashboard any more.
+
+The packages are published by hand:
 
 ```
 dotnet pack -c Release -o packages

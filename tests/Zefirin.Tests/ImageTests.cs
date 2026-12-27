@@ -218,6 +218,21 @@ public sealed class ImageTests : ApiTestBase
         Assert.Empty(Cached());
     }
 
+    [Fact]
+    public async Task Images_that_were_too_large_are_processed_once_the_limit_is_raised()
+    {
+        var limits = _server.Services.GetRequiredService<ServerOptions>().Images;
+        await Upload("a.png", Png(400, 200));
+        await Preset("small", new ImagePreset(Width: 100));
+        Task<HttpResponseMessage> Small() => Get(_admin, Files + "a.png?preset=small");
+        limits.MaxPixels = 1000;
+        for (var i = 0; i < 2; i++) Assert.Equal(HttpStatusCode.UnprocessableEntity, (await Small()).StatusCode);
+        (limits.MaxPixels, limits.MaxFileBytes) = (80_000, 10);
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, (await Small()).StatusCode);
+        limits.MaxFileBytes = 1_000_000;
+        Assert.Equal((100, 50), await Size(await Small()));
+    }
+
     [Theory]
     [InlineData(0, null, ImageFit.Inside, null)]
     [InlineData(null, 9000, ImageFit.Inside, null)]
@@ -377,6 +392,19 @@ public sealed class ImageTests : ApiTestBase
         await Assert.ThrowsAsync<ImageWorkerException>(() => workers.RunAsync(job, Png(400, 200)));
         options.Images.Timeout = TimeSpan.FromSeconds(30);
         Assert.Equal(50, (await workers.RunAsync(job, Png(400, 200))).Result.Width);
+    }
+
+    [Fact]
+    public async Task Workers_can_reach_nothing_but_their_own_folder()
+    {
+        var options = new ServerOptions { Images = { Workers = 1, WorkerPath = _server.Services.GetRequiredService<ServerOptions>().Images.WorkerPath } };
+        await using var workers = new ImageWorkers(options, Microsoft.Extensions.Logging.Abstractions.NullLogger<ImageWorkers>.Instance);
+        var file = Path.Combine(_root, "secret");
+        await File.WriteAllTextAsync(file, "secret");
+        var (result, _) = await workers.RunAsync(new Imaging.ImageJob(Imaging.ImageJob.SandboxTest, null, null, false, file, null, 0), default);
+        string[] prevented = OperatingSystem.IsWindows() ? ["write", "create", "delete"] : OperatingSystem.IsLinux() ? ["read", "write", "create", "delete", "list", "network", "start", "rights", "others"] : [];
+        Assert.Empty(result.ContentType.Split(' ').Intersect(prevented));
+        if (prevented.Length > 0) Assert.Equal("secret", await File.ReadAllTextAsync(file));
     }
 
     [Fact]

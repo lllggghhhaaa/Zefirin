@@ -70,9 +70,9 @@
 @code {
     private static readonly List<WaxRadio.RadioOption> Scopes =
     [
-        new("Read", nameof(KeyScope.Read), "Download and list files"),
+        new("Read", nameof(KeyScope.Read), "Download and list files, and share links to them for up to an hour"),
         new("Write", nameof(KeyScope.Write), "Also upload and delete files"),
-        new("Admin", nameof(KeyScope.Admin), "Also manage keys, sign links and use this dashboard"),
+        new("Admin", nameof(KeyScope.Admin), "Also manage keys and settings, make links that last longer, and use this dashboard"),
     ];
 
     private ProjectInfo? _project;

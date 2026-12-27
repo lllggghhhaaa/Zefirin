@@ -136,9 +136,10 @@ public sealed class IntegrationTests : ApiTestBase
         var info = await shop.ProjectAsync();
         Assert.Equal(("shop", 1, 6L), (info.Slug, info.Files, info.Bytes));
 
-        // The same key can't sign on the server, and one for a folder needs to know the project's ID.
+        // On the server, the same key can't sign for as long, and one for a folder needs to know the project's ID.
         var plain = new ZefirinProject(new HttpClient(counting) { BaseAddress = new Uri("http://localhost") }, "shop", AppSecret);
-        Assert.Equal(HttpStatusCode.Forbidden, (await Assert.ThrowsAsync<ZefirinException>(() => plain.SignAsync(new SignRequest("GET", "a", 60)))).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Assert.ThrowsAsync<ZefirinException>(() => plain.SignAsync(new SignRequest("GET", "a", 3601)))).Status);
+        Assert.EndsWith("signed", await anyone.GetStringAsync(new Uri((await plain.SignAsync(new SignRequest("GET", "g/ä 1&2+%.txt", 60))).Url).PathAndQuery));
         var limited = (await KeyClient(KeyScope.Read, "g/")).DefaultRequestHeaders.Authorization!.Parameter!;
         ZefirinProject Folder(Guid? id) => new(new HttpClient(counting) { BaseAddress = new Uri("http://localhost") }, "shop", limited) { SigningKey = new("config-app", SignSecret), ProjectId = id };
         await Assert.ThrowsAsync<ZefirinException>(() => Folder(null).SignAsync(new SignRequest("GET", "g/x", 60)));

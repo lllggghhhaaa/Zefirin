@@ -1,4 +1,5 @@
-# Pushing a tag such as v0.1.0 makes a release with downloads, and the Docker image.
+# Pushing a tag such as v0.1.0 makes the Docker image and a draft of a release with downloads. Nobody sees the draft
+# until it is signed and published on the maintainer's computer: dotnet run tools/release.cs sign v0.1.0 <key>
 name: release
 on:
   push:
@@ -15,6 +16,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: The tag has to be the version in Directory.Build.props
         run: grep -F "<Version>${GITHUB_REF_NAME#v}</Version>" Directory.Build.props
+      - name: Without the public key, servers with this version could never update themselves
+        run: grep -F "BEGIN PUBLIC KEY" src/Zefirin.Server/Updates/release-key.pem
       - uses: actions/setup-dotnet@v4
         with: { dotnet-version: 11.0.x }
       - run: dotnet test tests/Zefirin.Tests
@@ -59,10 +62,11 @@ jobs:
             dotnet publish src/Zefirin.Server -c Release -r $system --self-contained -p:DebugType=none -o "$name"
             case $system in win-*) zip -qr "out/$name.zip" "$name" ;; *) tar -czf "out/$name.tar.gz" "$name" ;; esac
           done
+          "zefirin-${GITHUB_REF_NAME#v}-linux-x64/Zefirin.Server" manifest out
           (cd out && sha256sum * > SHA256SUMS)
-      - name: Publish
+      - name: Draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          case $GITHUB_REF_NAME in *-*) kind=--prerelease ;; *) kind=--latest ;; esac
-          gh release create "$GITHUB_REF_NAME" out/* --verify-tag --generate-notes $kind
+          case $GITHUB_REF_NAME in *-*) kind=--prerelease ;; *) kind= ;; esac
+          gh release create "$GITHUB_REF_NAME" out/* --draft --verify-tag --generate-notes $kind

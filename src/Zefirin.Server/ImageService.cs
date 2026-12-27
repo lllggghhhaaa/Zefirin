@@ -48,7 +48,7 @@ internal sealed class ImageService(ServerOptions options, StorageEngine storage,
     {
         // The hash comes first, so the cleaner sees which file it belongs to.
         var file = Path.Combine(ProjectFolder(project.Id), entry.Hash.ToString()[..2], $"{entry.Hash}-{Version(project, entry, preset)}-{format}");
-        if (await ReadAsync(file, cancellationToken) is { } cached)
+        if (await ReadAsync(file, cancellationToken) is { } cached && !(cached.Item1.MaxPixels < options.Images.MaxPixels))
         {
             Interlocked.Increment(ref _cachedCount);
             return cached;
@@ -79,7 +79,7 @@ internal sealed class ImageService(ServerOptions options, StorageEngine storage,
             // Without the cache it still works, only slower.
             try
             {
-                await WriteAsync(file, result);
+                if (!IsTooLarge(entry)) await WriteAsync(file, result); // The limit may be raised.
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
@@ -101,10 +101,12 @@ internal sealed class ImageService(ServerOptions options, StorageEngine storage,
         }
     }
 
+    private bool IsTooLarge(FileEntry entry) => entry.Length > options.Images.MaxFileBytes;
+
     private async Task<(ImageJobResult, byte[])> RunAsync(Project project, FileEntry entry, ImagePreset? preset, string format, ImageTurn turn)
     {
         var images = options.Images;
-        if (entry.Length > images.MaxFileBytes)
+        if (IsTooLarge(entry))
             return (new ImageJobResult($"Images over {images.MaxFileBytes / 1024 / 1024} MB are not processed.", "", 0, 0, 0, 0), []);
 
         // By its version only if it is an older one: a file stored in another way has a new number.

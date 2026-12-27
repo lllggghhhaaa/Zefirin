@@ -1,0 +1,192 @@
+@page "/updates"
+@implements IDisposable
+@inject ZefirinClient Api
+@inject NavigationManager Navigation
+@inject IWaxDialogService Dialogs
+
+<PageTitle>Updates - Zefirin</PageTitle>
+<h1 class="m-0 font-display text-3xl font-semibold">Updates</h1>
+
+<ErrorNote Error="@_error" OnRetry="CheckAsync" />
+
+@if (_installing is { } version)
+{
+    <WaxCard Variant="WaxCardVariant.Flat" Class="mt-6">
+        <h2 class="m-0 text-base font-semibold">Installing version @version</h2>
+        <p class="m-0 mt-2 text-sm text-muted-foreground" role="status">@(_status?.State switch
+        {
+            UpdateState.Downloading => "Downloading and checking it. The server still runs.",
+            UpdateState.Installing => "The server is restarting. This takes longer if there are many files.",
+            _ => "Waiting for the updater.",
+        }) This page goes on by itself.</p>
+        <WaxProgressBar Class="mt-4 h-1.5" Indeterminate="true" aria-label="Installing" />
+    </WaxCard>
+}
+else if (_info is { } info)
+{
+    @if (_status is { State: UpdateState.Failed } failed)
+    {
+        <WaxAlert Class="mt-6" Message="@($"The update to version {failed.Version} on {Format.Date(failed.Changed)} {Format.Zone} failed. {failed.Error}")" />
+    }
+    <WaxCard Variant="WaxCardVariant.Flat" Class="mt-6">
+        <div class="flex items-start justify-between gap-4">
+            <div class="min-w-0">
+                <h2 class="m-0 text-base font-semibold">@(info.Newer is null ? $"Version {info.Version} is the newest" : $"Version {info.Newer.Version} is available")</h2>
+                <p class="m-0 mt-2 text-sm text-muted-foreground">
+                    @if (info.Newer is { } newer)
+                    {
+                        <text>Published @Format.Date(newer.Published) @Format.Zone. Version @info.Version is installed. <a href="@newer.Url" class="font-medium text-primary underline" target="_blank" rel="noopener noreferrer">On GitHub</a></text>
+                    }
+                    else if (_status is { State: UpdateState.Completed } last && last.Version == info.Version)
+                    {
+                        <text>Installed @Format.Date(last.Changed) @Format.Zone, after @last.From.</text>
+                    }
+                </p>
+            </div>
+            @if (info is { Newer: not null, Obstacle: null })
+            {
+                <WaxButton Class="shrink-0 whitespace-nowrap" OnClick="InstallAsync">Install</WaxButton>
+            }
+        </div>
+        @if (info.Newer is { } release)
+        {
+            @if (info.Obstacle is not null)
+            {
+                <p class="m-0 mt-4 text-sm">@info.Obstacle</p>
+            }
+            @if (info.Warnings.Count > 0)
+            {
+                <ul class="m-0 mt-4 list-none space-y-2 p-0 text-sm">
+                    @foreach (var warning in info.Warnings)
+                    {
+                        <li class="flex items-start gap-2 text-destructive"><LucideIcon Name="triangle-alert" Size="16" ClassName="mt-0.5 shrink-0" />@warning</li>
+                    }
+                </ul>
+            }
+            @if (release.Notes.Length > 0)
+            {
+                @* As text: nobody has signed the notes. *@
+                <h3 class="m-0 mt-6 text-sm font-semibold">What is new</h3>
+                <pre class="m-0 mt-2 max-h-96 overflow-y-auto whitespace-pre-wrap break-words font-sans text-sm text-muted-foreground">@release.Notes</pre>
+            }
+        }
+    </WaxCard>
+}
+else if (_error is null)
+{
+    <Working Class="mt-6" />
+}
+
+@code {
+    private readonly CancellationTokenSource _closed = new();
+    private UpdateInfo? _info;
+    private UpdateStatus? _status;
+    private string? _installing;
+    private string? _error;
+
+    [CascadingParameter] private Task<AuthenticationState> Authentication { get; set; } = null!;
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Others go to their project.
+        if ((await Authentication).User.FindFirst(ZefirinClient.ProjectClaim)?.Value is { } project) Navigation.NavigateTo($"projects/{project}", replace: true);
+        else await CheckAsync();
+    }
+
+    private async Task CheckAsync()
+    {
+        try
+        {
+            // First without asking GitHub, in case an update is running.
+            _status = (await Api.UpdatesAsync(check: false)).Status;
+            if (_status is { State: UpdateState.Waiting or UpdateState.Downloading or UpdateState.Installing } running)
+            {
+                _ = FollowAsync(running.Version, null);
+                return;
+            }
+
+            _info = await Api.UpdatesAsync(check: true);
+            _error = null;
+        }
+        catch (ZefirinException e)
+        {
+            _error = e.Message;
+        }
+    }
+
+    private async Task InstallAsync()
+    {
+        var release = _info!.Newer!;
+        if (!await Dialogs.ConfirmAsync(new WaxConfirmRequest
+            {
+                Title = $"Install version {release.Version}?",
+                Description = $"{string.Join(' ', _info.Warnings)} The server restarts, and nothing can be stored or read meanwhile.".Trim(),
+                ConfirmText = _info.Warnings.Count > 0 ? "Install anyway" : "Install",
+            })) return;
+
+        try
+        {
+            var before = _status;
+            await Api.StartUpdateAsync(release.Version);
+            _error = null;
+            _ = FollowAsync(release.Version, before);
+        }
+        catch (ZefirinException e)
+        {
+            _error = e.Message;
+        }
+    }
+
+    /// <param name="before">How an earlier update ended, which is not about this one.</param>
+    private async Task FollowAsync(string version, UpdateStatus? before)
+    {
+        _installing = version;
+        StateHasChanged();
+        try
+        {
+            for (var seconds = 0; ; seconds++)
+            {
+                await Task.Delay(1000, _closed.Token);
+                try
+                {
+                    var status = (await Api.UpdatesAsync(check: false)).Status;
+                    if (status == before) status = null;
+                    _status = status;
+                }
+                catch (ZefirinException)
+                {
+                    continue; // It is restarting.
+                }
+
+                if (_status?.State == UpdateState.Completed)
+                {
+                    // This page belongs to the old version.
+                    Navigation.NavigateTo("updates", forceLoad: true);
+                    return;
+                }
+
+                if (_status?.State == UpdateState.Failed) break;
+                if (_status is null or { State: UpdateState.Waiting } && seconds > 60)
+                {
+                    _error = "The updater did not start. The log of the computer may tell why.";
+                    break;
+                }
+
+                StateHasChanged();
+            }
+
+            _installing = null;
+            StateHasChanged();
+        }
+        catch (OperationCanceledException)
+        {
+            // The page was left. The update goes on.
+        }
+    }
+
+    public void Dispose()
+    {
+        _closed.Cancel();
+        _closed.Dispose();
+    }
+}

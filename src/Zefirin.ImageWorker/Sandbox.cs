@@ -16,6 +16,7 @@ internal static partial class Sandbox
     /// <param name="scratch">The only folder it can write to.</param>
     public static unsafe void Enter(string scratch)
     {
+        if (OperatingSystem.IsLinux()) LinuxSandbox.Enter();
         if (!OperatingSystem.IsWindows()) return;
 
         // A label of low integrity, also for what will be created inside.

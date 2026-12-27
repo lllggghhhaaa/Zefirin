@@ -21,10 +21,10 @@ internal sealed partial class AzureAdapter(AzureConnection settings, HttpClient 
     private readonly SortedList<string, string> _markers = new(Comparer<string>.Create(RemoteOrder.Compare));
     private string? _markersFor;
 
-    [GeneratedRegex("^[a-z0-9]{3,24}$")]
+    [GeneratedRegex(@"^[a-z0-9]{3,24}\z")]
     private static partial Regex AccountPattern { get; }
 
-    [GeneratedRegex(@"^(\$root|\$web|[a-z0-9](-?[a-z0-9]){2,62})$")]
+    [GeneratedRegex(@"^(\$root|\$web|[a-z0-9](-?[a-z0-9]){2,62})\z")]
     private static partial Regex ContainerPattern { get; }
 
     public static string? Check(AzureConnection c)

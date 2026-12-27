@@ -5,7 +5,8 @@ namespace Zefirin.Server;
 
 internal static partial class Validation
 {
-    [GeneratedRegex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")]
+    // Not $, which would also allow a line break at the end.
+    [GeneratedRegex(@"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\z")]
     private static partial Regex SlugPattern { get; }
 
     public static bool IsSlug(string? slug) => slug is not null && SlugPattern.IsMatch(slug);

@@ -211,6 +211,8 @@ internal sealed class ProjectIndex
             if (entry.IsDeletion || _versions.ContainsKey(path) || previous?.Sequence >= first) removed = AddVersions(entry, previous, first);
             else if (previous is not null) removed = [previous]; // As usual: there are no versions, and none is kept.
 
+            if (previous is not null) RemoveHash(previous);
+            if (!entry.IsDeletion) AddHash(entry);
             Interlocked.Add(ref _bytes, entry.Length - (previous?.Length ?? 0));
             CountStored(entry, 1);
             if (previous is not null) CountStored(previous, -1);
@@ -287,6 +289,7 @@ internal sealed class ProjectIndex
             _sorted.Clear();
             _versions.Clear();
             _trash.Clear();
+            _byHash = null;
             (_bytes, _versionBytes, _versionCount, _coldFiles, _coldBytes) = (0, 0, 0, 0, 0);
         }
 
@@ -509,6 +512,42 @@ internal sealed class ProjectIndex
         }
     }
 
+    // Paths of the current files that are large enough, by content. Made when someone asks, and kept up to date from then on.
+    private Dictionary<BlobHash, string[]>? _byHash;
+    private long _lastHashSearch;
+
+    /// <summary>Current files with this content, unless they are smaller than StorageEngine.MinKnownLength.</summary>
+    public IReadOnlyList<FileEntry> WithContent(BlobHash hash)
+    {
+        lock (_lock)
+        {
+            _lastHashSearch = Environment.TickCount64;
+            if (_byHash is null)
+            {
+                _byHash = [];
+                foreach (var file in _files.ToArray()) AddHash(file);
+            }
+
+            return [.. (_byHash.GetValueOrDefault(hash) ?? []).Select(Find).OfType<FileEntry>()];
+        }
+    }
+
+    /// <summary>Needs the lock.</summary>
+    private void AddHash(FileEntry file)
+    {
+        if (_byHash is null || file.Length < StorageEngine.MinKnownLength) return;
+        _byHash[file.Hash] = _byHash.TryGetValue(file.Hash, out var paths) ? [.. paths, file.Path] : [file.Path];
+    }
+
+    /// <summary>Needs the lock.</summary>
+    private void RemoveHash(FileEntry file)
+    {
+        if (_byHash is null || !_byHash.TryGetValue(file.Hash, out var paths)) return;
+        string[] others = [.. paths.Where(p => p != file.Path)];
+        if (others.Length == 0) _byHash.Remove(file.Hash);
+        else _byHash[file.Hash] = others;
+    }
+
     private bool _hasFilters;
     private long _lastSearch;
 
@@ -517,6 +556,7 @@ internal sealed class ProjectIndex
     {
         lock (_lock)
         {
+            if (_byHash is not null && Environment.TickCount64 - _lastHashSearch >= unusedFor.TotalMilliseconds) _byHash = null;
             if (!_hasFilters || Environment.TickCount64 - _lastSearch < unusedFor.TotalMilliseconds) return;
             _sorted.ForgetFilters();
             _hasFilters = false;
