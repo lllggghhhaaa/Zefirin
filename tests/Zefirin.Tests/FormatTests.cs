@@ -118,7 +118,7 @@ public sealed class FormatTests : StorageTestBase
     public async Task Data_of_every_released_version_are_read()
     {
         var archives = Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Data"), "*.zip");
-        Assert.True(archives.Length >= 3);
+        Assert.True(archives.Length >= 4);
         foreach (var archive in archives)
         {
             var root = Folder(Path.GetFileNameWithoutExtension(archive));

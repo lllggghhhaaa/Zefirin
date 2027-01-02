@@ -2,10 +2,9 @@
 
 ## Next
 
-1. **macOS**: find out why tests fail there, and a sandbox for image workers as on Linux
+1. **macOS**: find out why an import sometimes stands still there after a connection breaks (`Broken_connections_and_busy_services_are_survived`), and a sandbox for image workers as on Linux. When the test fails, the service has no open request any more, so Zefirin probably doesn't notice the end and waits for its limit of 60 seconds.
 2. **Real services**: try Amazon S3, R2, Google Cloud, Azure, Cloudflare and Bunny themselves. For the last two, `POST .../cdn/test` does most of it.
-3. **JavaScript client**: publish it on npm
-4. **Videos**: try them on iPhones and with real files from phones, and [measure again](#measured) with real uploads
+3. **Videos**: try them on iPhones and with real files from phones, and [measure again](#measured) with real uploads
 
 ## Known limits
 
@@ -16,8 +15,8 @@
 - **Without `SecretsKey`**, the secrets of signing keys, connections, webhooks and CDNs are stored unencrypted. API keys are always stored as hashes only.
 - **Traffic** of the last 10 seconds is not counted after a crash.
 - **As a service**, it runs on Windows and on Linux with systemd only.
-- **macOS** builds, but not all tests pass. On Macs with Intel processors, images can't be processed.
-- **Videos** were processed on Windows with FFmpeg 9.1 and on Ubuntu 24.04 (in WSL) with 6.1, with generated files only. HLS was played in Chromium, not in Safari.
+- **macOS** builds, but one test fails now and then. On Macs with Intel processors, images can't be processed.
+- **Videos** were processed on Windows with FFmpeg 9.1, and on Linux with 6.1 (x64 and ARM) and 8.0 (x64), with generated files only. HLS was played in Chromium, not in Safari.
 - **Private data** was tested with generated files, not with those of many phones.
 
 ## Video and audio
