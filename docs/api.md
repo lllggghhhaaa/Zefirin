@@ -134,7 +134,7 @@ Define a size as a preset: `PUT .../presets/card` with `{"width": 300, "height":
 
 - **Every pixel and the color profile stay the same, but not the file.** Its hash, length and `ETag` change, and its type becomes `image/jxl; original=png`. Texts in the PNG get lost. Leave it off if your app compares hashes or keeps the length.
 - A file stays a PNG if it would not get at least a tenth smaller, or if it is animated, has 16 bits per color or its own gamma.
-- `?format=png` or `jxl` asks for one of them. With `?download` it is always a PNG, to fit the file's name.
+- `?format=png` or `jxl` asks for one of them. With `?download` it is a PNG unless you ask for `jxl`, and the name of the saved file ends in `.png` or `.jxl` to fit.
 - The PNG is not kept as an older version. Webhooks get a second `FileStored`, for the new content.
 - Exports and backups copy the JPEG XL, under the same name.
 - Turning it off leaves converted files as they are, and they can still be read as PNG.

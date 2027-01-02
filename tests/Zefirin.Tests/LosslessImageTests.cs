@@ -72,6 +72,12 @@ public sealed class LosslessImageTests : ApiTestBase
             Assert.Equal(png, await Check(await Get(path, accept), "image/png"));
         Assert.Equal(jxl, await Check(await Get("a.png?format=jxl"), "image/jxl"));
 
+        // The saved file is named like what is in it, whatever the path ends in.
+        await Upload("b.jxl", Png);
+        await Wait("b.jxl");
+        foreach (var (path, name) in new[] { ("a.png?download", "a.png"), ("b.jxl?download", "b.png"), ("b.jxl?download&format=jxl", "b.jxl"), ("a.png?download&format=jxl", "a.jxl") })
+            Assert.Equal(name, (await Get(path, "image/jxl")).Content.Headers.ContentDisposition!.FileNameStar);
+
         var part = await Get("a.png", null, r => (r.Headers.Range, r.Headers.IfRange) = (new RangeHeaderValue(10, 19), new RangeConditionHeaderValue(tag)));
         Assert.Equal(HttpStatusCode.PartialContent, part.StatusCode);
         Assert.Equal(png[10..20], await part.Content.ReadAsByteArrayAsync());

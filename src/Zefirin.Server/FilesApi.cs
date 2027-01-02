@@ -153,6 +153,10 @@ internal static class FilesApi
             && (InlineTypes.Contains(mediaType) || mediaType.StartsWith("video/", StringComparison.OrdinalIgnoreCase)
                 || mediaType.StartsWith("audio/", StringComparison.OrdinalIgnoreCase));
         var name = inline ? null : path[(path.LastIndexOf('/') + 1)..];
+        // The path may end like the other of the two formats, and the saved file must open.
+        if (name is not null && LosslessImages.IsOne(entry)
+            && (name.EndsWith(".jxl", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".png", StringComparison.OrdinalIgnoreCase)))
+            name = name[..^4] + (type == "image/png" ? ".png" : ".jxl");
         if (name?.AsSpan().ContainsAnyExcept(PlainNameCharacters) == false)
         {
             // What ASP.NET Core would write, but with less work.
@@ -194,7 +198,7 @@ internal static class FilesApi
             : new ReleasingResult(TypedResults.Bytes(content.Bytes, type, name, enableRangeProcessing: !content.IsZstd, entry.Modified, tag), content);
     }
 
-    /// <summary>For PNGs stored as JPEG XL. A file that gets saved keeps its name, so it has to be a PNG.</summary>
+    /// <summary>For PNGs stored as JPEG XL. A file that gets saved should open everywhere, so it is a PNG.</summary>
     private static bool WantsJxl(HttpContext http)
     {
         if (http.Request.Query["format"] is [{ } format, ..]) return format.Equals("jxl", StringComparison.OrdinalIgnoreCase);
