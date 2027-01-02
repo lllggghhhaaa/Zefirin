@@ -25,5 +25,6 @@ for (const day of await shop.usageDays(30)) console.log(day.day, day.bytesSent);
 - `sign()` works for what the key itself may do, for up to an hour. Longer needs the scope `Admin`.
 - `sign()` with `ifNew: true` makes an address that can't replace a file, for example one that you have checked already.
 - `project()` tells how many files the project has and their size, without listing them.
+- `get()` with `version: '720p'` gives a smaller version of a video, and `videos(path)` lists what there is.
 - `config()` and `setConfig()` read and apply the project's settings as one document.
 - `isWebhookValid()` checks that a webhook's message comes from the server.

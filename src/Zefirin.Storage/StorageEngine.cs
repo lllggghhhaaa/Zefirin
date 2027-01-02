@@ -384,6 +384,7 @@ public sealed partial class StorageEngine : IAsyncDisposable
         Generation = entry.Generation,
         ExternalId = entry.ExternalId,
         Hash = entry.Hash,
+        SentHash = entry.WasChanged ? entry.SentHash : default,
     };
 
     private static readonly ConcurrentDictionary<string, string> SharedTypes = new(StringComparer.Ordinal);
@@ -408,6 +409,7 @@ public sealed partial class StorageEngine : IAsyncDisposable
         Rewrites = record.Rewrites,
         Generation = record.Generation,
         Hash = record.Hash,
+        SentHash = record.SentHash,
         Modified = record.Time,
         Sequence = record.Sequence,
         Locations = locations,
@@ -608,7 +610,7 @@ public sealed partial class StorageEngine : IAsyncDisposable
             var read = await content.ReadAtLeastAsync(buffer.AsMemory(0, _options.InlineLimit + 1), _options.InlineLimit + 1, throwOnEndOfStream: false, cancellationToken);
             if (read > options.MaxLength) throw TooLarge(options);
             return read <= _options.InlineLimit
-                ? await PutInlineAsync(index, project, path, contentType, buffer.AsMemory(0, read), options)
+                ? await PutInlineAsync(index, project, path, contentType, buffer.AsMemory(0, read), Clean(buffer.AsSpan(0, read), options))
                 : await PutExternalAsync(index, project, path, contentType, buffer.AsMemory(0, read), content, options, cancellationToken);
         }
         finally
@@ -642,6 +644,7 @@ public sealed partial class StorageEngine : IAsyncDisposable
                 CompressedLength = compressedLength,
                 DataCrc = Crc32C.Compute(stored.Span),
                 Hash = hash,
+                SentHash = OtherThan(hash, options.SentHash),
             }, stored);
         }
         finally
@@ -662,6 +665,8 @@ public sealed partial class StorageEngine : IAsyncDisposable
         // What compresses well is read up to a whole chunk, as it may then fit into a segment.
         var compress = Compression.IsWorthwhile(contentType, start.Span, _options.CompressionLevel);
         var buffer = ArrayPool<byte>.Shared.Rent(Math.Max(start.Length, compress ? ChunkedFile.ChunkSize : SmallUploadBuffer));
+        using var cleaning = MetadataCleaner.For(start.Span, options.Metadata) is { } cleaner ? new CleaningStream(cleaner, start, content) : null;
+        if (cleaning is not null) (start, content) = (default, cleaning);
         byte[]? frame = null;
         var frameLength = 0;
         var fast = false;
@@ -685,6 +690,14 @@ public sealed partial class StorageEngine : IAsyncDisposable
                 if (read > options.MaxLength) throw TooLarge(options);
                 frame = ArrayPool<byte>.Shared.Rent((int)ZstandardEncoder.GetMaxCompressedLength(read));
                 if (!Compression.TryCompressChunk(buffer.AsSpan(0, read), frame, out frameLength, _options.CompressionLevel, slowClient: !fast)) throw new InvalidOperationException("Compressing a file failed.");
+                if (frameLength <= _options.InlineLimit && cleaning is not null)
+                {
+                    var sent = cleaning.SentHash();
+                    CheckHash(sent, options);
+                    Count(cleaning.Cleaner.Changed, cleaning.Cleaner.Incomplete);
+                    options = options with { ExpectedHash = null, SentHash = options.SentHash ?? sent };
+                }
+
                 if (frameLength <= _options.InlineLimit) return await PutInlineAsync(index, project, path, contentType, buffer.AsMemory(0, read), options, frame.AsMemory(0, frameLength));
             }
 
@@ -714,7 +727,9 @@ public sealed partial class StorageEngine : IAsyncDisposable
                 drives = writer.Drives;
             }
 
-            CheckHash(hash, options);
+            var sentHash = cleaning?.SentHash() ?? hash;
+            CheckHash(sentHash, options);
+            if (cleaning is not null) Count(cleaning.Cleaner.Changed, cleaning.Cleaner.Incomplete);
 
             // The file counts only from the moment its record is in the log.
             var result = await CommitAsync(index, drives, options, new LogRecord
@@ -729,6 +744,7 @@ public sealed partial class StorageEngine : IAsyncDisposable
                 CompressedLength = compress ? storedLength : 0,
                 ExternalId = id,
                 Hash = hash,
+                SentHash = OtherThan(hash, options.SentHash ?? sentHash),
             }, default, reservation);
             committed = true;
             return result;
@@ -779,6 +795,8 @@ public sealed partial class StorageEngine : IAsyncDisposable
 
             var sequence = Interlocked.Increment(ref _sequence);
             record = record with { Sequence = sequence, KeepFrom = KeepFrom(index, record.Project, record.Path, sequence), Rewrites = 0 };
+            if (options.KeepOriginal && current is not null) record = record with { KeepFrom = Math.Min(record.KeepFrom, current.Sequence) };
+            if (options.InPlaceOf is { WasChanged: true } changed) record = record with { SentHash = changed.SentHash };
             if (options.InPlaceOf is not { } same) return await ApplyAsync(index, drives, record, data, reservation);
             if (current?.Sequence != same.Sequence) return (await RewriteAsync(index, drives, same, record, data), false);
 

@@ -21,6 +21,7 @@ Some tests run only if you set these variables:
 | Variable | |
 |---|---|
 | `ZEFIRIN_TEST_JXL` | Path of the libjxl library, to store JPEGs as JPEG XL |
+| `ZEFIRIN_TEST_FFMPEG` | Path of FFmpeg, to process videos |
 | `ZEFIRIN_TEST_CONNECTIONS` | A JSON file with connections as in the [API](api.md#connections), `{"name": {"type": "s3", …}}`, to try real services. Use an empty bucket or folder. |
 | `ZEFIRIN_TEST_SERVER` | Path of a published `Zefirin.Server.exe`, which the API tests then use. Tests that look inside the server fail then: 31, the same for a normal and a native build. |
 

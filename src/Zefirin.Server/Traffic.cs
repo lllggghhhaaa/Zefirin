@@ -69,6 +69,17 @@ public sealed class Traffic
         }
     }
 
+    private double _recent, _usual;
+
+    /// <summary>Requests for little data take much longer now than they usually do.</summary>
+    public bool IsSlow
+    {
+        get
+        {
+            lock (_lock) return _recent > 0.02 && _recent > 3 * _usual;
+        }
+    }
+
     private long _saved;
 
     /// <summary>What was not sent because clients took files compressed as they are stored.</summary>
@@ -92,6 +103,13 @@ public sealed class Traffic
             {
                 (slot.Minute, slot.In, slot.Out) = (minute, 0, 0);
                 foreach (var counts in slot.Counts) counts.Clear();
+            }
+
+            if (bytesIn + bytesOut < 64 * 1024 && operation == FileOperation.Read)
+            {
+                // With more data, the time says more about the client's connection.
+                _recent += (seconds - _recent) / 50;
+                _usual += (seconds - _usual) / 5000;
             }
 
             _changed.Add(minute / 60);

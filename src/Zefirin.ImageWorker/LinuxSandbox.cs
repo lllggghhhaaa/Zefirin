@@ -44,10 +44,33 @@ internal static unsafe partial class LinuxSandbox
         throw new Win32Exception();
     }
 
-    /// <summary>To be called once everything is loaded.</summary>
-    public static void Enter()
+    /// <summary>
+    /// Becomes another program, which can use only one folder and start nothing else. It keeps the process ID, so the
+    /// server can pause it. This never returns.
+    /// </summary>
+    public static void Become(string folder, ulong memory, string program, string[] arguments)
     {
-        var filter = Filter();
+        Set(DataLimit, memory);
+        Set(CoreLimit, 0);
+        // Threads take this over from the one that starts them. Now, as it is forbidden afterwards.
+        _ = setpriority(0, 0, 19);
+        _ = syscall(DiskPriorityCall, 1, 0, 3 << 13, 0); // Only when nobody else needs the drives.
+        Check(prctl(NoNewPrivileges, 1, 0, 0, 0));
+        if (!RestrictFiles(folder, program)) Report("This kernel has no Landlock, so FFmpeg can read all files that the server can.");
+        Restrict(mayStartItself: true);
+        var texts = new List<nint> { Marshal.StringToCoTaskMemUTF8(program) };
+        foreach (var argument in arguments) texts.Add(Marshal.StringToCoTaskMemUTF8(argument));
+        texts.Add(0);
+        fixed (nint* list = texts.ToArray()) execv(program, list);
+        throw new Win32Exception();
+    }
+
+    /// <summary>To be called once everything is loaded.</summary>
+    public static void Enter() => Restrict(mayStartItself: false);
+
+    private static void Restrict(bool mayStartItself)
+    {
+        var filter = Filter(mayStartItself);
         if (filter.Length > 0)
         {
             fixed (Instruction* first = filter)
@@ -59,7 +82,7 @@ internal static unsafe partial class LinuxSandbox
             }
         }
 
-        Report("This system has no seccomp filters, so image workers can use the network.");
+        Report("This system has no seccomp filters, so image workers and FFmpeg can use the network.");
     }
 
     // Only the first worker of a server is asked for it, or it would be in the log again and again.
@@ -160,9 +183,9 @@ internal static unsafe partial class LinuxSandbox
     /// Networks; starting programs; other processes, their memory and priority; owners, rights and times of files, which
     /// Landlock doesn't look at; shared memory and messages; keys; everything for administrators.
     /// </param>
-    private sealed record Calls(uint Architecture, uint NewThread, uint Kill, uint KillThread, uint Limits, uint Control, uint[] Forbidden);
+    private sealed record Calls(uint Architecture, uint NewThread, uint Kill, uint KillThread, uint Limits, uint Control, uint Start, uint[] Forbidden);
 
-    private static readonly Calls X64 = new(0xC000003E, NewThread: 56, Kill: 62, KillThread: 234, Limits: 302, Control: 16,
+    private static readonly Calls X64 = new(0xC000003E, NewThread: 56, Kill: 62, KillThread: 234, Limits: 302, Control: 16, Start: 59,
     [
         41, 42, 43, 49, 50, 53, 288, // socket, connect, accept, bind, listen, socketpair, accept4
         57, 58, 59, 322, // fork, vfork, execve, execveat
@@ -178,7 +201,7 @@ internal static unsafe partial class LinuxSandbox
     ]);
 
     // In the same order, without those that are not there.
-    private static readonly Calls Arm64 = new(0xC00000B7, NewThread: 220, Kill: 129, KillThread: 131, Limits: 261, Control: 29,
+    private static readonly Calls Arm64 = new(0xC00000B7, NewThread: 220, Kill: 129, KillThread: 131, Limits: 261, Control: 29, Start: 221,
     [
         198, 203, 202, 200, 201, 199, 242,
         221, 281,
@@ -197,7 +220,8 @@ internal static unsafe partial class LinuxSandbox
     private static readonly uint[] AllowedNew = [436, 437, 439, 441, 449, 451, 453, 454, 455, 456, 462];
 
     /// <summary>Empty on other processors.</summary>
-    private static Instruction[] Filter()
+    /// <param name="mayStartItself">Another program can take the place of this one, but no new process can be made.</param>
+    private static Instruction[] Filter(bool mayStartItself)
     {
         if ((RuntimeInformation.ProcessArchitecture switch { System.Runtime.InteropServices.Architecture.X64 => X64, System.Runtime.InteropServices.Architecture.Arm64 => Arm64, _ => null }) is not { } calls) return [];
         const uint thread = 0x10000; // CLONE_THREAD
@@ -216,7 +240,7 @@ internal static unsafe partial class LinuxSandbox
         foreach (var call in AllowedNew) filter.AddRange([new(IfEqual, call, 0, 1), new(Return, Allowed)]);
         filter.Add(new(Return, Unknown));
 
-        foreach (var call in calls.Forbidden) filter.AddRange([new(IfEqual, call, 0, 1), new(Return, Forbidden)]);
+        foreach (var call in calls.Forbidden.Where(c => !mayStartItself || c != calls.Start)) filter.AddRange([new(IfEqual, call, 0, 1), new(Return, Forbidden)]);
         // Threads, but no processes.
         filter.AddRange([new(IfEqual, calls.NewThread, 0, 4), new(Load, FirstArgument), new(IfAnyBit, thread, 0, 1), new(Return, Allowed), new(Return, Forbidden)]);
         // Only itself: .NET stops its threads this way.
@@ -252,6 +276,11 @@ internal static unsafe partial class LinuxSandbox
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial nint syscall(nint number, nint a, nint b, nint c, nint d);
+
+    private static readonly int DiskPriorityCall = RuntimeInformation.ProcessArchitecture == System.Runtime.InteropServices.Architecture.X64 ? 251 : 30;
+
+    [LibraryImport("libc")]
+    private static partial int setpriority(int kind, int id, int priority);
 
     [LibraryImport("libc", SetLastError = true)]
     private static partial int prctl(int option, nuint a, nuint b, nuint c, nuint d);

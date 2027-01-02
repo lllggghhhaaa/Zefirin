@@ -1,11 +1,24 @@
 namespace Zefirin.Contracts;
 
+/// <summary>What happens to the metadata of photos and videos when they are stored. Pictures and sound never change.</summary>
+public enum MetadataHandling
+{
+    /// <summary>Where it was made, serial numbers and the owner's name are removed.</summary>
+    RemovePrivate,
+    /// <summary>All that isn't needed to show it is removed.</summary>
+    RemoveAll,
+    /// <summary>It stays exactly as it was sent.</summary>
+    Keep,
+}
+
 /// <summary>What may be uploaded under a path. Of several that fit, only the one with the longest prefix counts.</summary>
 /// <param name="Prefix">For files whose path starts with this; for all if empty.</param>
 /// <param name="MaxFileBytes">Largest file.</param>
 /// <param name="ContentTypes">Allowed types, such as "image/png" or "image/*". All if null.</param>
 /// <param name="WriteOnce">Files can't be replaced or deleted, except with a key of scope Admin.</param>
-public sealed record PathRule(string Prefix, long? MaxFileBytes = null, IReadOnlyList<string>? ContentTypes = null, bool WriteOnce = false);
+/// <param name="Metadata">Of photos and videos. RemovePrivate if null.</param>
+public sealed record PathRule(string Prefix, long? MaxFileBytes = null, IReadOnlyList<string>? ContentTypes = null, bool WriteOnce = false,
+    MetadataHandling? Metadata = null);
 
 public enum BatchAction
 {

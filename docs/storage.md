@@ -18,10 +18,24 @@ Unless it says otherwise, clients don't notice any of this: hashes, sizes and ra
 - **Dictionaries** for small files, once a project has 500 of them and it saves at least 15%. Every drive has a copy in `dictionaries`; without it, these files can't be read.
 - **JPEG XL** for JPEGs of 16 KB to 16 MB if `JxlLibrary` is set, about a fifth smaller. This happens only after checking that it gives back exactly the same file.
 - **PNGs as JPEG XL** if the project wants it, often about half the size. Here clients do notice: the pixels stay the same, but not the file. See [the API](api.md#pngs-as-jpeg-xl).
+- **Smaller videos** if the project wants it. This loses some quality. See [the API](api.md#replacing-originals).
 - **Differences** for older versions of up to 16 MB, if that at least halves them. If a version is damaged, older ones that need it can't be read either; with two copies it is repaired.
 - **Same content once** for files within a project that are files of their own. Copies share it from the start, others after a while.
 
 Uploads in parts are compressed as they arrive if `partSize` is a whole number of megabytes, like the default. Otherwise they are written twice.
+
+## Private data
+
+It is overwritten in place while a file arrives, before it is on the drive, so there is no second writing. Uploads in parts arrive in any order, so there it happens when they are completed. The log keeps the hash of what was sent if it differs. Versions of Zefirin before this one can't read that and refuse the drive.
+
+## Videos
+
+- **Queue**: in the database, so it survives a restart. Videos are encoded in pieces of 5 to 10 seconds, and a restart loses only those in progress.
+- **Together**: all sizes that wait for one video are made from a single reading of it. A replacement uses the 1080p version if there is one, and reposts are copies of the first one.
+- **Processor**: every second, encoding gets `CpuPercent` minus what everything else uses. Its share falls at once and rises slowly. It runs at the lowest priority, and backs off when response times rise or memory gets short.
+- **Check**: a new video must be readable, as long as the original and smaller, or it is not used. It is then stored like an upload, on as many drives, and only if the file is still the same.
+- **HLS** uses ranges of one file for each size. That is a second file in the cache, as large as the normal one, because browsers don't agree on how to play such a file directly.
+- **FFmpeg** works in a folder of its own, and may only open files there. On Windows and Linux it can't write anywhere else. On Linux it also can't read other files, use the network or start programs, as described below.
 
 ## Images
 

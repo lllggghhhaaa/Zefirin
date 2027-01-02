@@ -16,6 +16,7 @@ public sealed record FileEntry
 
         public Location[]? Others { get; init; }
         public bool IsDifference { get; init; }
+        public BlobHash SentHash { get; init; }
     }
 
     private readonly object? _more; // The other locations if there is nothing else, or a Rare.
@@ -52,8 +53,27 @@ public sealed record FileEntry
 
     public required bool IsCompressed { get; init; }
 
-    /// <summary>Of the content as it was uploaded, also when it is stored compressed.</summary>
+    /// <summary>Of the content, also when it is stored compressed.</summary>
     public required BlobHash Hash { get; init; }
+
+    /// <summary>Of the content as it was sent. Another one than Hash if something was removed from it, such as where a photo was taken.</summary>
+    public BlobHash SentHash
+    {
+        get => Known.SentHash is var sent && sent == default ? Hash : sent;
+        init
+        {
+            if (value != Known.SentHash) RareOnes = RareOnes with { SentHash = value };
+        }
+    }
+
+    /// <summary>What is stored is not exactly what was sent.</summary>
+    public bool WasChanged => Known.SentHash != default;
+
+    /// <summary>Ends the type of a file that was made from the one that was sent and took its place. As a part of the type it also survives backups.</summary>
+    public const string ConvertedMark = "; converted=1";
+
+    /// <summary>It was made from what was sent, with the same picture and sound but not the same quality.</summary>
+    public bool IsConverted => ContentType.EndsWith(ConvertedMark, StringComparison.Ordinal);
 
     /// <summary>In whole milliseconds, as in the log.</summary>
     public required DateTimeOffset Modified
@@ -115,6 +135,9 @@ public sealed record FileEntry
             if (value != RestoredFrom) RareOnes = RareOnes with { RestoredFrom = value };
         }
     }
+
+    /// <summary>It was an older version and was made the current one again.</summary>
+    public bool IsRestored => RestoredFrom != 0;
 
     /// <summary>See LogRecord.Rewrites.</summary>
     internal ulong Rewrites
@@ -231,7 +254,7 @@ public sealed record PutOptions
 {
     public long MaxLength { get; init; } = long.MaxValue;
 
-    /// <summary>Rejects the upload if its content has another hash.</summary>
+    /// <summary>Rejects the upload if its content, as it is sent, has another hash.</summary>
     public BlobHash? ExpectedHash { get; init; }
 
     public Precondition Precondition { get; init; } = Precondition.None;
@@ -244,6 +267,18 @@ public sealed record PutOptions
     /// Large files need ExpectedHash for that.
     /// </summary>
     public bool SkipUnchanged { get; init; }
+
+    /// <summary>What to remove from photos and videos.</summary>
+    public MetadataRemoval Metadata { get; init; }
+
+    /// <summary>For what isn't an upload itself: the hash its content was once sent with.</summary>
+    public BlobHash? SentHash { get; init; }
+
+    /// <summary>A file made from the same upload is as good as the upload itself. See FileEntry.IsConverted.</summary>
+    public bool AcceptConverted { get; init; }
+
+    /// <summary>The file that this one was made from stays as an older version for StorageEngine.KeepOriginals, even if none are kept.</summary>
+    public bool KeepOriginal { get; init; }
 
     /// <summary>Only the way this version is stored changes. It must still be there as it is.</summary>
     internal FileEntry? InPlaceOf { get; init; }

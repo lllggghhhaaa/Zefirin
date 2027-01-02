@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -31,7 +32,9 @@ internal sealed class Outbox : IHostedService
 
     private const int MaxWaiting = 10_000; // Per target, without those that are always taken.
     private const int EventsAtOnce = 100;
-    private const int PurgesAtOnce = 30; // The most that Cloudflare takes.
+    private const int PurgesAtOnce = 30; // Most services take one address per request, and begin again if one of these fails.
+    private const int CloudflareAtOnce = 100; // The most it takes in one request. On its free plan only 5 requests a minute are allowed.
+    private static readonly TimeSpan UsualWait = TimeSpan.FromMinutes(10); // Being asked to wait is no problem until then.
     // Most messages arrive before this is over, and are then never written.
     private static readonly TimeSpan SaveDelay = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan MaxDelay = TimeSpan.FromMinutes(30);
@@ -70,7 +73,7 @@ internal sealed class Outbox : IHostedService
     internal TimeSpan RetryDelay { get; set; } = TimeSpan.FromSeconds(2);
 
     /// <summary>How long each message is tried.</summary>
-    internal TimeSpan GiveUpAfter { get; set; } = TimeSpan.FromDays(1);
+    internal TimeSpan GiveUpAfter { get => _options.Webhooks.GiveUpAfter; set => _options.Webhooks.GiveUpAfter = value; }
 
     public Task StartAsync(CancellationToken cancellationToken)
     {
@@ -186,7 +189,7 @@ internal sealed class Outbox : IHostedService
                 Add(new Delivery(project.Id, name, e));
     }
 
-    /// <param name="always">Also if very many are waiting: for what must not get lost, and can't become more and more.</param>
+    /// <param name="always">Also if very many are waiting: for what must not get lost.</param>
     public void Add(Delivery delivery, bool always = false) => Add(delivery, null, always);
 
     /// <param name="saved">Its ID if it comes from the database.</param>
@@ -195,16 +198,25 @@ internal sealed class Outbox : IHostedService
         var target = _targets.GetOrAdd((delivery.Project, delivery.Target), _ => new Target());
         lock (target.Waiting)
         {
-            if (!always && target.Limited >= MaxWaiting)
+            if (always || target.Limited < MaxWaiting)
+            {
+                Enqueue(delivery, saved);
+            }
+            else if (delivery.Target == Cdn && _catalog.Find(delivery.Project) is { Cdn: { } cdn } project && CdnPurger.Everything(project, cdn) is { } everything)
+            {
+                // What was deleted must not stay in the CDN. Clearing all of the project does the work of all that wait.
+                foreach (var waiting in target.Waiting) Done(waiting.Id);
+                target.Waiting.Clear();
+                target.Limited = 0;
+                always = true;
+                foreach (var start in everything) Enqueue(new Delivery(delivery.Project, Cdn, Purge: start), null);
+            }
+            else
             {
                 target.Lost++;
                 return;
             }
 
-            var number = saved ?? Interlocked.Increment(ref _lastId);
-            target.Waiting.Enqueue((number, delivery, DateTimeOffset.UtcNow, always));
-            if (!always) target.Limited++;
-            if (saved is null) Unsaved(number, delivery);
             if (target.Running || _stopping.IsCancellationRequested) return;
             target.Running = true;
         }
@@ -212,6 +224,14 @@ internal sealed class Outbox : IHostedService
         var task = Task.Run(() => SendAllAsync(delivery.Project, delivery.Target, target));
         _tasks.TryAdd(task, true);
         task.ContinueWith(t => _tasks.TryRemove(t, out _), TaskScheduler.Default);
+
+        void Enqueue(Delivery one, long? id)
+        {
+            var number = id ?? Interlocked.Increment(ref _lastId);
+            target.Waiting.Enqueue((number, one, DateTimeOffset.UtcNow, always));
+            if (!always) target.Limited++;
+            if (id is null) Unsaved(number, one);
+        }
     }
 
     /// <summary>Tries at once instead of after the next wait, for example because the settings have changed.</summary>
@@ -251,14 +271,19 @@ internal sealed class Outbox : IHostedService
             while (true)
             {
                 List<Delivery> batch;
+                long last;
+                var atOnce = name != Cdn ? EventsAtOnce : _catalog.Find(project)?.Cdn?.Type == CdnType.Cloudflare ? CloudflareAtOnce : PurgesAtOnce;
                 lock (target.Waiting)
                 {
-                    batch = [.. target.Waiting.Take(name == Cdn ? PurgesAtOnce : EventsAtOnce).Select(w => w.Delivery)];
-                    if (batch.Count == 0)
+                    var first = target.Waiting.Take(atOnce).ToList();
+                    if (first.Count == 0)
                     {
                         target.Running = false;
                         return;
                     }
+
+                    batch = [.. first.Select(w => w.Delivery)];
+                    last = first[^1].Id;
                 }
 
                 var problem = await SendAsync(project, name, batch, _stopping.Token);
@@ -266,14 +291,15 @@ internal sealed class Outbox : IHostedService
                 Task hurry;
                 lock (target.Waiting)
                 {
-                    target.Problem = problem;
                     var now = DateTimeOffset.UtcNow;
+                    // Many at once are more than some services allow, which is no reason to alert anybody.
+                    target.Problem = problem?.Wait is null || now - target.FailingSince > UsualWait ? problem?.Text : null;
                     if (problem is null) (target.LastSent, target.Failures, target.FailingSince) = (now, 0, null);
                     else target.FailingSince ??= now;
                     // Each has its own time: one that came a moment ago is not given up because others failed before it.
                     var oldest = now - GiveUpAfter;
-                    // Fewer are left if it was forgotten meanwhile.
-                    for (var i = 0; i < batch.Count && target.Waiting.TryPeek(out var first) && (problem is null || (target.FailingSince < oldest && first.Added < oldest)); i++)
+                    // Fewer are left if it was forgotten meanwhile, and others if all of them were replaced.
+                    while (target.Waiting.TryPeek(out var first) && first.Id <= last && (problem is null || (target.FailingSince < oldest && first.Added < oldest)))
                     {
                         target.Waiting.Dequeue();
                         if (!first.Always) target.Limited--;
@@ -283,12 +309,14 @@ internal sealed class Outbox : IHostedService
 
                     if (problem is null) continue;
 
-                    delay = TimeSpan.FromTicks((long)Math.Min(MaxDelay.Ticks, RetryDelay.Ticks * Math.Pow(4, Math.Min(target.Failures++, 20))));
+                    delay = problem.Wait is { } wait
+                        ? TimeSpan.FromTicks(Math.Clamp(wait.Ticks, RetryDelay.Ticks, MaxDelay.Ticks))
+                        : TimeSpan.FromTicks((long)Math.Min(MaxDelay.Ticks, RetryDelay.Ticks * Math.Pow(4, Math.Min(target.Failures++, 20))));
                     if (target.Hurry.Task.IsCompleted) target.Hurry = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     hurry = target.Hurry.Task;
                 }
 
-                if (target.Failures == 1) _logger.LogWarning("Sending to {Target} of project {Project} failed and is tried again: {Problem}", name, project, problem);
+                if (problem.Wait is null && target.Failures == 1) _logger.LogWarning("Sending to {Target} of project {Project} failed and is tried again: {Problem}", name, project, problem.Text);
                 await Task.WhenAny(Task.Delay(delay, _stopping.Token), hurry);
                 _stopping.Token.ThrowIfCancellationRequested();
             }
@@ -300,7 +328,7 @@ internal sealed class Outbox : IHostedService
     }
 
     /// <summary>Null if it arrived or nobody wants it any more, otherwise the reason.</summary>
-    private async Task<string?> SendAsync(Guid projectId, string name, IReadOnlyList<Delivery> batch, CancellationToken cancellationToken)
+    private async Task<Refusal?> SendAsync(Guid projectId, string name, IReadOnlyList<Delivery> batch, CancellationToken cancellationToken)
     {
         try
         {
@@ -313,14 +341,14 @@ internal sealed class Outbox : IHostedService
         catch (Exception e) when (e is not OperationCanceledException)
         {
             _logger.LogError(e, "Sending to {Target} of project {Project} failed", name, projectId);
-            return "Something went wrong on the server. Its log has the details.";
+            return new Refusal("Something went wrong on the server. Its log has the details.");
         }
     }
 
-    public Task<string?> TestAsync(Project project, StoredWebhook hook, CancellationToken cancellationToken) =>
-        PostAsync(hook.Settings.Url, hook.Secret, [new ServerEvent(Guid.CreateVersion7(), EventType.Test, DateTimeOffset.UtcNow, project.Slug)], cancellationToken);
+    public async Task<string?> TestAsync(Project project, StoredWebhook hook, CancellationToken cancellationToken) =>
+        (await PostAsync(hook.Settings.Url, hook.Secret, [new ServerEvent(Guid.CreateVersion7(), EventType.Test, DateTimeOffset.UtcNow, project.Slug)], cancellationToken))?.Text;
 
-    private Task<string?> PostAsync(string url, string? secret, IEnumerable<ServerEvent> events, CancellationToken cancellationToken)
+    private Task<Refusal?> PostAsync(string url, string? secret, IEnumerable<ServerEvent> events, CancellationToken cancellationToken)
     {
         var body = JsonSerializer.SerializeToUtf8Bytes(new EventBatch([.. events]), ZefirinJson.Default.EventBatch);
         var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = new ByteArrayContent(body) };
@@ -334,7 +362,7 @@ internal sealed class Outbox : IHostedService
         $"t={time},v1={Convert.ToHexStringLower(HMACSHA256.HashData(Encoding.UTF8.GetBytes(secret), (byte[])[.. Encoding.ASCII.GetBytes($"{time}."), .. body]))}";
 
     /// <summary>Null if the answer is 2xx, otherwise the reason.</summary>
-    internal static async Task<string?> RequestAsync(HttpClient http, HttpRequestMessage request, CancellationToken cancellationToken)
+    internal static async Task<Refusal?> RequestAsync(HttpClient http, HttpRequestMessage request, CancellationToken cancellationToken)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(15));
@@ -343,21 +371,34 @@ internal sealed class Outbox : IHostedService
             using (request)
             {
                 using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-                return response.IsSuccessStatusCode ? null : $"{request.RequestUri!.Host} answered with {(int)response.StatusCode}.";
+                if (response.IsSuccessStatusCode) return null;
+                TimeSpan? wait = response.StatusCode != HttpStatusCode.TooManyRequests || response.Headers.RetryAfter is not { } after ? null
+                    : after.Delta ?? (after.Date is { } date ? date - DateTimeOffset.UtcNow : null);
+                return new Refusal($"{request.RequestUri!.Host} answered with {(int)response.StatusCode}.", wait);
             }
         }
         catch (Exception e) when (e is HttpRequestException or IOException || (e is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
-            return $"{request.RequestUri!.Host} can't be reached or takes too long.";
+            return new Refusal($"{request.RequestUri!.Host} can't be reached or takes too long.");
         }
     }
 }
 
+/// <summary>Why something didn't arrive.</summary>
+/// <param name="Wait">If too much was sent at once, and the receiver said how long to wait.</param>
+internal sealed record Refusal(string Text, TimeSpan? Wait = null);
+
 /// <summary>Removes addresses from the cache of a CDN.</summary>
 internal static class CdnPurger
 {
+    private const int MaxSlashes = 31; // More of them make Cloudflare refuse all that is in the same request.
+
+    /// <summary>What to purge to clear all of a project. Null if the CDN takes only whole addresses.</summary>
+    public static IReadOnlyList<string>? Everything(Project project, CdnSettings cdn) =>
+        cdn.Type == CdnType.Purge ? null : [$"/f/{project.Slug}/", $"/i/{project.Slug}/", $"/v/{project.Slug}/"];
+
     /// <summary>Null if all are removed, otherwise the reason.</summary>
-    public static async Task<string?> PurgeAsync(HttpClient http, CdnSettings cdn, IReadOnlyList<string> paths, CancellationToken cancellationToken)
+    public static async Task<Refusal?> PurgeAsync(HttpClient http, CdnSettings cdn, IReadOnlyList<string> paths, CancellationToken cancellationToken)
     {
         var start = cdn.BaseUrl.TrimEnd('/');
         paths = [.. paths.Distinct()];
@@ -366,7 +407,7 @@ internal static class CdnPurger
             // By prefix, since each preset is an address of its own.
             var request = new HttpRequestMessage(HttpMethod.Post, $"{(cdn.Endpoint ?? "https://api.cloudflare.com").TrimEnd('/')}/client/v4/zones/{cdn.Zone}/purge_cache")
             {
-                Content = JsonContent.Create(new CloudflarePurge([.. paths.Select(p => new Uri(start).Authority + p)]), OutboxJson.Default.CloudflarePurge),
+                Content = JsonContent.Create(new CloudflarePurge([.. paths.Select(p => new Uri(start).Authority + Shorten(p)).Distinct()]), OutboxJson.Default.CloudflarePurge),
             };
             request.Headers.TryAddWithoutValidation("Authorization", $"Bearer {cdn.Token}");
             return await Outbox.RequestAsync(http, request, cancellationToken);
@@ -382,6 +423,15 @@ internal static class CdnPurger
         }
 
         return null;
+    }
+
+    /// <summary>A shorter start removes a little more than needed.</summary>
+    private static string Shorten(string path)
+    {
+        var slashes = 0;
+        for (var i = 0; i < path.Length; i++)
+            if (path[i] == '/' && ++slashes == MaxSlashes) return path[..(i + 1)];
+        return path;
     }
 
     private static HttpRequestMessage Bunny(CdnSettings cdn, string url)

@@ -36,16 +36,20 @@ internal static class PublicFiles
             if (version == Version(entry))
             {
                 // The version doesn't change with a preset's settings, so such an answer can't be kept forever.
-                var result = await FilesApi.DownloadAsync(http, found, path, storage, http.Request.Query.ContainsKey("preset") ? "public, max-age=60" : "public, max-age=31536000, immutable");
+                var result = await FilesApi.DownloadAsync(http, found, path, storage, http.Request.Query.ContainsKey("preset") || http.Request.Query.ContainsKey("as") ? "public, max-age=60" : "public, max-age=31536000, immutable");
                 // Replaced since the check above: this answer must not be kept under the old version.
                 if (storage.Find(found.Id, path)?.Hash != entry.Hash) http.Response.Headers.CacheControl = "no-store";
                 return result;
             }
 
+            // The original of a file that was made from it is still there for a day, for those who are watching it.
+            if (storage.OriginalOf(found.Id, entry) is { } original && version == Version(original) && !http.Request.Query.ContainsKey("as"))
+                return await FilesApi.DownloadAsync(http, found, path, storage, "public, max-age=3600", original.Version);
+
             // An older version, or any other word such as "latest": on to the current one.
             http.Response.Headers.CacheControl = "public, max-age=60";
             var query = new List<string>();
-            foreach (var name in new[] { "preset", "format" })
+            foreach (var name in new[] { "preset", "format", "as" })
                 if (http.Request.Query[name] is [{ } value, ..]) query.Add($"{name}={Uri.EscapeDataString(value)}");
             if (http.Request.Query.ContainsKey("download")) query.Add("download");
             return TypedResults.Redirect(PathOf(found, entry) + (query.Count > 0 ? "?" + string.Join('&', query) : ""));

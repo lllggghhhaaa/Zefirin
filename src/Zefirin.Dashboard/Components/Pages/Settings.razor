@@ -12,7 +12,7 @@
 <ProjectHeader Slug="@Slug" Project="_project" />
 <ErrorNote Error="@_error" OnRetry="LoadAsync" />
 
-<PageTabs Label="Settings" Tabs="@([("general", new("General", General, "settings")), ("files", new("Files", FileSettings, "file-check")), ("images", new("Images", Images, "image")), .. AdminTabs])" />
+<PageTabs Label="Settings" Tabs="@([("general", new("General", General, "settings")), ("files", new("Files", FileSettings, "file-check")), ("images", new("Images", Images, "image")), ("videos", new("Videos", VideoSettings, "video")), .. AdminTabs])" />
 
 <WaxDialog Open="_editingRule" Title="@(_oldRule is null ? "New rule" : "Edit rule")" ConfirmText="Save" Error="@_dialogError" CloseOnEscape="true"
            OnConfirm="SaveRuleAsync" OnClosed="() => _editingRule = false">
@@ -21,6 +21,7 @@
         <WaxTextField Label="Allowed types" @bind-Value="_ruleTypes" Placeholder="All" Helper="e.g. image/*, application/pdf" />
         <WaxTextField Label="Largest file in MB" @bind-Value="_ruleMegabytes" Placeholder="No limit of its own" />
         <WaxSettingRow @bind-Value="_ruleOnce" Title="Write once" Description="Files can't be replaced or deleted, except with an admin key." />
+        <WaxSelect TValue="string" Label="Metadata of photos and videos" @bind-Value="_ruleMetadata" Options="MetadataChoices" />
     </div>
 </WaxDialog>
 
@@ -126,7 +127,7 @@
             </div>
         </Section>
 
-        <Section Title="Upload rules" Description="What may be stored under a path. If several fit, the longest path counts.">
+        <Section Title="Upload rules" Description="What may be stored under a path, and what happens to metadata. If several fit, the longest path counts. Without a rule, private data such as the place is removed from photos and videos.">
             <Action><WaxButton Class="shrink-0 whitespace-nowrap" Variant="WaxButtonVariant.Outlined" Disabled="@(_project is null)" OnClick="() => EditRule(null)">New rule</WaxButton></Action>
             <ChildContent>
                 <WaxDataTable Items="@(_project?.Rules ?? [])" Label="Upload rules" RowKey="r => r.Prefix" MinWidth="36rem" MaxHeight="none">
@@ -195,6 +196,8 @@
             </ChildContent>
         </Section>
     </text>;
+
+    private RenderFragment VideoSettings => @<VideoTab Slug="@Slug" Project="_project" OnChanged="LoadAsync" />;
 
     private RenderFragment Limits => @<text>
         <Section Title="Limits" Description="Empty means no limit. Only the server's admin key can change these." Framed="true">
@@ -306,6 +309,14 @@
     private string _ruleTypes = "";
     private string _ruleMegabytes = "";
     private bool _ruleOnce;
+    private string _ruleMetadata = nameof(MetadataHandling.RemovePrivate);
+
+    private static readonly WaxSelectOptionItem[] MetadataChoices =
+    [
+        new(nameof(MetadataHandling.RemovePrivate), "Remove private data from photos and videos", description: "The place, serial numbers and the owner's name"),
+        new(nameof(MetadataHandling.RemoveAll), "Remove all metadata from photos and videos", description: "Everything that isn't needed to show it"),
+        new(nameof(MetadataHandling.Keep), "Keep all metadata", description: "Files stay exactly as they were sent"),
+    ];
 
     private static string RuleText(PathRule rule)
     {
@@ -313,6 +324,8 @@
         if (rule.ContentTypes is { Count: > 0 } types) parts.Add($"only {string.Join(", ", types)}");
         if (rule.MaxFileBytes is { } max) parts.Add($"up to {Format.Bytes(max)}");
         if (rule.WriteOnce) parts.Add("no changes");
+        if (rule.Metadata is MetadataHandling.RemoveAll) parts.Add("all metadata removed");
+        if (rule.Metadata is MetadataHandling.Keep) parts.Add("metadata kept");
         return parts.Count == 0 ? "Everything allowed" : string.Join("; ", parts);
     }
 
@@ -320,6 +333,7 @@
     {
         (_editingRule, _dialogError, _oldRule) = (true, null, rule);
         (_rulePrefix, _ruleTypes, _ruleOnce) = (rule?.Prefix ?? "", string.Join(", ", rule?.ContentTypes ?? []), rule?.WriteOnce ?? false);
+        _ruleMetadata = (rule?.Metadata ?? MetadataHandling.RemovePrivate).ToString();
         _ruleMegabytes = rule?.MaxFileBytes is { } bytes ? (bytes / 1048576.0).ToString("0.######", CultureInfo.InvariantCulture) : "";
     }
 
@@ -333,7 +347,8 @@
         }
 
         var types = _ruleTypes.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var rule = new PathRule(_rulePrefix.Trim(), megabytes > 0 ? (long)(megabytes * 1048576) : null, types.Length > 0 ? types : null, _ruleOnce);
+        var rule = new PathRule(_rulePrefix.Trim(), megabytes > 0 ? (long)(megabytes * 1048576) : null, types.Length > 0 ? types : null, _ruleOnce,
+            Enum.Parse<MetadataHandling>(_ruleMetadata) is var metadata && metadata is MetadataHandling.RemovePrivate ? null : metadata);
         try
         {
             await Api.UpdateProjectAsync(Slug, new UpdateProject(Rules: [.. (_project?.Rules ?? []).Where(r => r.Prefix != _oldRule?.Prefix), rule]));

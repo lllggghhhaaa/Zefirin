@@ -20,7 +20,6 @@ internal sealed partial class TransferJson : JsonSerializerContext;
 internal sealed partial class Transfers : IHostedService
 {
     private const int PageSize = 1000;
-    private const int FilesAtOnce = 8;
     private const int KeptPerProject = 50;
     private const int KeptPerBackup = 10;
     private const int MaxFailures = 100; // Kept with their reasons. If there is nothing but failures by then, it stops.
@@ -256,7 +255,7 @@ internal sealed partial class Transfers : IHostedService
         var connection = _catalog.Find(transfer.Project)?.Connections?.GetValueOrDefault(info.Connection)
             ?? throw new StoppedException($"The connection '{info.Connection}' was deleted.");
         var client = Adapter(connection.Settings);
-        var parallel = new ParallelOptions { MaxDegreeOfParallelism = FilesAtOnce, CancellationToken = cancellationToken };
+        var parallel = new ParallelOptions { MaxDegreeOfParallelism = _options.Transfers.FilesAtOnce, CancellationToken = cancellationToken };
         for (var more = true; more;)
         {
             string? last;
@@ -330,7 +329,7 @@ internal sealed partial class Transfers : IHostedService
 
         var project = _catalog.Find(transfer.Project) ?? throw new StoppedException("The project was deleted.");
         if (_storage.Find(project.Id, path) is { } existing
-            && (info.Existing == ExistingFiles.Skip || (info.Existing == ExistingFiles.Update && (existing.Length == source.Length || LosslessImages.IsOne(existing)) && existing.Modified >= source.Modified)))
+            && (info.Existing == ExistingFiles.Skip || (info.Existing == ExistingFiles.Update && (existing.Length == source.Length || LosslessImages.IsOne(existing) || existing.IsConverted) && existing.Modified >= source.Modified)))
         {
             Skip(transfer);
             return;
@@ -359,6 +358,7 @@ internal sealed partial class Transfers : IHostedService
                 ExpectedHash = head.Hash,
                 Quota = project.Quota,
                 Precondition = info.Existing == ExistingFiles.Skip ? new Precondition(true, null) : Precondition.None,
+                Metadata = Rules.Metadata(project, path),
             }, cancellationToken);
             Copied(transfer, entry.Length);
         }

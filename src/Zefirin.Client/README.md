@@ -50,5 +50,6 @@ var upload = await shop.SignAsync(new SignRequest("PUT", "inbox/cat.png", Expire
 - `DeleteFolderAsync`, `CopyFolderAsync` and `MoveFolderAsync` do it for a whole folder. With `dryRun`, they only count the files.
 - `PutAsync` doesn't send content of 1 MB or more that the project has already. For `PutLargeAsync`, pass `sha256` if you know it.
 - `ProjectAsync` tells how many files the project has and their size, without listing them.
+- `OpenAsync` with `version: "720p"` gives a smaller version of a video, and `VideoAsync` lists what there is.
 - `ConfigAsync` and `SetConfigAsync` read and apply the project's settings as one document.
 - `IsWebhookValid` checks that a webhook's message comes from the server.

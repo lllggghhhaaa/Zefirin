@@ -93,21 +93,22 @@ public sealed class FormatTests : StorageTestBase
     {
         var data = Data(100_000);
         var id = Path.Combine(Folder("d0"), "drive.id");
-        await using (var engine = await StorageEngine.OpenAsync(Options(), [])) await Put(engine, "a", data);
+        var older = WithFormat(StorageOptions.NewestFormat - 1);
+        await using (var engine = await StorageEngine.OpenAsync(older, [])) await Put(engine, "a", data);
         var before = await File.ReadAllTextAsync(id);
         Assert.True(Guid.TryParse(before, out _));
 
-        var options = Options();
-        var newer = new StorageOptions { Drives = options.Drives, MinFreeBytes = options.MinFreeBytes, Format = 2 };
         for (var i = 0; i < 2; i++)
-            await using (var engine = await StorageEngine.OpenAsync(newer, [])) Assert.Equal(data, await Get(engine, "a"));
-        Assert.Equal($"{before}\nformat 2", await File.ReadAllTextAsync(id));
+            await using (var engine = await StorageEngine.OpenAsync(Options(), [])) Assert.Equal(data, await Get(engine, "a"));
+        Assert.Equal($"{before}\nformat {StorageOptions.NewestFormat}", await File.ReadAllTextAsync(id));
 
         // 0.1 and 0.2 know no formats, but stop as this is not an ID to them.
         Assert.Throws<FormatException>(() => Guid.Parse(File.ReadAllText(id).Trim()));
         var files = Files();
-        await Assert.ThrowsAsync<NotSupportedException>(() => StorageEngine.OpenAsync(Options(), []));
+        await Assert.ThrowsAsync<NotSupportedException>(() => StorageEngine.OpenAsync(older, []));
         Assert.Equal(files, Files());
+
+        StorageOptions WithFormat(int format) => new() { Drives = Options().Drives, MinFreeBytes = 0, Format = format };
 
         List<string> Files() => [.. Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories).Where(f => !f.EndsWith("drive.lock")).Order().Select(f => $"{f} {Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(f)))}")];
     }
@@ -117,7 +118,7 @@ public sealed class FormatTests : StorageTestBase
     public async Task Data_of_every_released_version_are_read()
     {
         var archives = Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "Data"), "*.zip");
-        Assert.True(archives.Length >= 2);
+        Assert.True(archives.Length >= 3);
         foreach (var archive in archives)
         {
             var root = Folder(Path.GetFileNameWithoutExtension(archive));

@@ -6,7 +6,7 @@ public sealed class StorageOptions
     /// The format this version writes. Raise it when an earlier version would misread what is new: it would take it for
     /// damage. Whatever has been written since format 1 must stay readable, as files are not rewritten for it.
     /// </summary>
-    public const int NewestFormat = 1;
+    public const int NewestFormat = 2;
 
     /// <summary>Another one only for tests.</summary>
     internal int Format { get; init; } = NewestFormat;

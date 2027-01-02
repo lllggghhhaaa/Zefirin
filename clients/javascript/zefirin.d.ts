@@ -8,6 +8,44 @@ export interface FileInfo {
   publicUrl?: string | null;
   /** In cold storage: reading it takes longer the first time. */
   cold?: boolean;
+  /** Of what was uploaded, if something else is stored: private data was removed, or a smaller video took its place. */
+  sentSha256?: string | null;
+}
+
+export interface VideoVersion {
+  /** Until it is Ready, its address gives the original. Original: for good, as it would not be smaller. */
+  state: 'None' | 'Waiting' | 'Ready' | 'Original';
+  length?: number | null;
+  url?: string | null;
+}
+
+export interface VideoInfo {
+  path: string;
+  seconds: number;
+  /** As it is shown; 0 without a picture. */
+  width: number;
+  height: number;
+  frameRate: number;
+  videoCodec?: string | null;
+  audioCodec?: string | null;
+  hdr: boolean;
+  views: number;
+  /** By name, such as "720p". */
+  versions: Record<string, VideoVersion>;
+}
+
+export interface VideoQueue {
+  /** False if the server has no FFmpeg. */
+  available: boolean;
+  waiting: number;
+  /** progress is from 0 to 1, and null while it waits. */
+  next: { path: string; version: string; added: string; progress?: number | null }[];
+  /** These three since the server's start. */
+  replaced: number;
+  replacedBytes: number;
+  storedBytes: number;
+  processorPercent: number;
+  problem?: string | null;
 }
 
 export interface WriteOptions {
@@ -117,13 +155,17 @@ export interface ProjectConfig {
   versions?: { keepDays: number; maxVersions?: number };
   /** Only the server's admin key can change them. */
   limits?: { maxBytes?: number; maxFiles?: number; requestsPerMinute?: number; maxMonthlyBytes?: number };
-  rules?: { prefix: string; maxFileBytes?: number; contentTypes?: string[]; writeOnce?: boolean }[];
+  rules?: { prefix: string; maxFileBytes?: number; contentTypes?: string[]; writeOnce?: boolean; metadata?: 'RemovePrivate' | 'RemoveAll' | 'Keep' }[];
   presets?: Record<string, ImagePreset>;
   origin?: { connection: string; prefix?: string; from?: string };
   cold?: { connection: string; afterDays?: number; prefix?: string; to?: string; minBytes?: number };
   backups?: Record<string, { connection: string; interval: 'Hourly' | 'Daily' | 'Weekly'; from?: string; to?: string; hour?: number; day?: string }>;
   /** PNGs are stored as JPEG XL without loss, which changes their hash, length and type. */
   storePngAsJxl?: boolean;
+  videos?: {
+    enabled?: boolean; replace?: boolean; replaceHdr?: boolean; early?: string[]; av1Views?: number; sizes?: number[]; hlsSizes?: number[]; maxHeight?: number; h264Quality?: number; av1Quality?: number;
+    minSaving?: number; opusKilobits?: number; aacKilobits?: number; rules?: { prefix: string; enabled?: boolean; replace?: boolean; replaceHdr?: boolean; early?: string[]; av1Views?: number }[];
+  };
 }
 
 export class ZefirinError extends Error {
@@ -140,7 +182,11 @@ export class ZefirinProject {
   putKnown(path: string, sha256: string, options?: WriteOptions): Promise<FileInfo | null>;
   /** In parts over several connections. With sha256, nothing is sent if the project has this content. */
   putLarge(path: string, blob: Blob, options?: WriteOptions & { sha256?: string;  connections?: number; onProgress?: (sent: number, total: number) => void }): Promise<FileInfo>;
-  get(path: string, options?: { from?: number; to?: number; preset?: string }): Promise<Response | null>;
+  get(path: string, options?: { from?: number; to?: number; preset?: string; version?: string }): Promise<Response | null>;
+  /** The project's videos must be processed. */
+  videos(path: string): Promise<VideoInfo>;
+  /** What is made now, and what waits. */
+  videos(): Promise<VideoQueue>;
   info(path: string): Promise<FileInfo | null>;
   /** False if there was no such file. */
   delete(path: string, options?: { ifSha256?: string }): Promise<boolean>;

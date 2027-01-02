@@ -300,7 +300,7 @@ public sealed class VersionTests : StorageTestBase
             await engine.RestoreCopiesAsync();
             await engine.DisposeAsync();
             var lost = Path.Combine(_root, $"d{round / 2}");
-            _abandoned.Add(Guid.Parse(File.ReadAllText(Path.Combine(lost, "drive.id"))));
+            _abandoned.Add(Guid.Parse(File.ReadLines(Path.Combine(lost, "drive.id")).First()));
             Directory.Delete(lost, true);
             await using var replaced = await Open(3, copies);
             await Check(replaced);

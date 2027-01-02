@@ -218,12 +218,7 @@ internal sealed class ImageWorkers : IAsyncDisposable
             WorkingDirectory = folder,
         };
 
-        // The server's variables may hold secrets.
-        var keep = start.Environment.Where(v => v.Key.ToUpperInvariant() is "PATH" or "SYSTEMROOT" or "DOTNET_ROOT" or "DOTNET_ROOT_X64" or "DOTNET_ROOT_ARM64" or "LD_LIBRARY_PATH").ToList();
-        start.Environment.Clear();
-        foreach (var (name, value) in keep) start.Environment[name] = value;
-        start.Environment["TEMP"] = start.Environment["TMP"] = start.Environment["TMPDIR"] = folder;
-        start.Environment["DOTNET_EnableDiagnostics"] = "0";
+        CleanEnvironment(start, folder);
         if (!Interlocked.Exchange(ref _reported, true)) start.Environment["ZEFIRIN_REPORT"] = "1"; // Whether the sandbox lacks something.
 
         var process = Process.Start(start)!;
@@ -239,6 +234,16 @@ internal sealed class ImageWorkers : IAsyncDisposable
             Stop(slot);
             throw;
         }
+    }
+
+    /// <summary>Leaves only the variables a program needs: those of the server may hold secrets.</summary>
+    public static void CleanEnvironment(ProcessStartInfo start, string folder)
+    {
+        var keep = start.Environment.Where(v => v.Key.ToUpperInvariant() is "PATH" or "SYSTEMROOT" or "DOTNET_ROOT" or "DOTNET_ROOT_X64" or "DOTNET_ROOT_ARM64" or "LD_LIBRARY_PATH").ToList();
+        start.Environment.Clear();
+        foreach (var (name, value) in keep) start.Environment[name] = value;
+        start.Environment["TEMP"] = start.Environment["TMP"] = start.Environment["TMPDIR"] = folder;
+        start.Environment["DOTNET_EnableDiagnostics"] = "0";
     }
 
     private static void Stop(Slot slot)
@@ -317,26 +322,41 @@ internal sealed class ImageWorkers : IAsyncDisposable
 internal sealed partial class WindowsJob : IDisposable
 {
     private const uint ProcessMemory = 0x100, KillOnClose = 0x2000;
-    private const int ExtendedLimitInformation = 9, CpuRateControlInformation = 15;
+    private const int BasicAccountingInformation = 1, ExtendedLimitInformation = 9, CpuRateControlInformation = 15;
     private const uint RateEnabled = 1, RateHardCap = 4;
     private const long MaxMemory = 1536L * 1024 * 1024;
 
     private readonly nint _handle;
 
-    public unsafe WindowsJob(int cpuPercent)
+    public unsafe WindowsJob(int cpuPercent, long maxMemory = MaxMemory)
     {
         _handle = CreateJobObjectW(0, 0);
         if (_handle == 0) throw new System.ComponentModel.Win32Exception();
         var limits = new ExtendedLimits
         {
             Flags = ProcessMemory | KillOnClose,
-            ProcessMemoryLimit = (nuint)MaxMemory,
+            ProcessMemoryLimit = (nuint)maxMemory,
         };
         if (!SetInformationJobObject(_handle, ExtendedLimitInformation, &limits, (uint)sizeof(ExtendedLimits))) throw new System.ComponentModel.Win32Exception();
-        if (cpuPercent >= 100) return;
-        var rate = new CpuRate { Flags = RateEnabled | RateHardCap, Rate = (uint)cpuPercent * 100 };
+        if (cpuPercent < 100) Limit(cpuPercent / 100.0);
+    }
+
+    /// <summary>Also while they run.</summary>
+    /// <param name="share">Of all processors, as a part of 1.</param>
+    public unsafe void Limit(double share)
+    {
+        var rate = new CpuRate { Flags = RateEnabled | RateHardCap, Rate = (uint)Math.Clamp(share * 10_000, 1, 10_000) };
         if (!SetInformationJobObject(_handle, CpuRateControlInformation, &rate, (uint)sizeof(CpuRate))) throw new System.ComponentModel.Win32Exception();
     }
+
+    /// <summary>What all of them used so far.</summary>
+    public unsafe TimeSpan ProcessorTime()
+    {
+        Accounting used;
+        return QueryInformationJobObject(_handle, BasicAccountingInformation, &used, (uint)sizeof(Accounting), 0) ? TimeSpan.FromTicks(used.User + used.Kernel) : TimeSpan.Zero;
+    }
+
+    public void Kill() => TerminateJobObject(_handle, 1);
 
     public void Add(Process process)
     {
@@ -363,6 +383,21 @@ internal sealed partial class WindowsJob : IDisposable
         public ulong Read, Write, Other, ReadBytes, WriteBytes, OtherBytes;
         public nuint ProcessMemoryLimit, JobMemoryLimit, PeakProcess, PeakJob;
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Accounting
+    {
+        public long User, Kernel, PeriodUser, PeriodKernel;
+        public uint PageFaults, Processes, Active, Terminated;
+    }
+
+    [LibraryImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static unsafe partial bool QueryInformationJobObject(nint job, int kind, void* value, uint length, nint returned);
+
+    [LibraryImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool TerminateJobObject(nint job, uint code);
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial nint CreateJobObjectW(nint security, nint name);

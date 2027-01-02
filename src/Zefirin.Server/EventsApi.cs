@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Zefirin.Contracts;
 using Zefirin.Server.Adapters;
+using Zefirin.Server.Videos;
 using Zefirin.Storage;
 
 namespace Zefirin.Server;
@@ -93,12 +94,12 @@ internal static class EventsApi
         });
 
         app.MapGet("/metrics", IResult (HttpContext http, Catalog catalog, ServerOptions options, StorageEngine storage, Traffic traffic, Usage usage, Events events, Outbox outbox,
-            ImageService images, ImageWorkers workers, ColdStorage cold) =>
+            ImageService images, ImageWorkers workers, ColdStorage cold, VideoJobs videos, MediaRunner media) =>
         {
             var own = options.MetricsKey is { Length: > 0 } key && CryptographicOperations.FixedTimeEquals(
                 SHA256.HashData(Encoding.UTF8.GetBytes($"Bearer {key}")), SHA256.HashData(Encoding.UTF8.GetBytes(http.Request.Headers.Authorization.ToString())));
             if (!own && Access.RequireAdmin(http, catalog) is { } error) return error;
-            return TypedResults.Text(Metrics.Write(catalog, storage, traffic, usage, events, outbox, images, workers, cold), "text/plain; version=0.0.4", Encoding.UTF8);
+            return TypedResults.Text(Metrics.Write(catalog, storage, traffic, usage, events, outbox, images, workers, cold, videos, media), "text/plain; version=0.0.4", Encoding.UTF8);
         });
     }
 
@@ -130,13 +131,17 @@ internal static class EventsApi
             return TypedResults.Ok(Info(found, settings, outbox));
         });
 
-        cdn.MapPost("purge", IResult (HttpContext http, string project, Catalog catalog, StorageEngine storage, Outbox outbox) =>
+        cdn.MapPost("purge", IResult (HttpContext http, string project, Catalog catalog, StorageEngine storage, Outbox outbox, ServerOptions options) =>
         {
             if (Access.Require(http, catalog, project, KeyScope.Admin, null, out var found) is { } error) return error;
             if (found.Cdn is null) return Errors.NotFound("The project has no CDN.");
-            Purge(found, [""], storage, outbox);
+            Purge(found, [""], storage, outbox, options);
             return TypedResults.Accepted((string?)null);
         });
+
+        cdn.MapPost("test", async Task<IResult> (HttpContext http, string project, Catalog catalog, CdnTester tester) =>
+            Access.Require(http, catalog, project, KeyScope.Admin, null, out var found)
+            ?? (found.Cdn is { } settings ? TypedResults.Ok(await tester.RunAsync(found, settings, http.RequestAborted)) : Errors.NotFound("The project has no CDN.")));
 
         cdn.MapDelete("", IResult (HttpContext http, string project, Catalog catalog, Outbox outbox) =>
         {
@@ -148,20 +153,21 @@ internal static class EventsApi
     }
 
     /// <summary>All public addresses of a file: its own, and for images one per preset.</summary>
-    public static IEnumerable<string> AddressesOf(Project project, FileEntry file) =>
+    public static IEnumerable<string> AddressesOf(Project project, FileEntry file, ServerOptions options) =>
     [
         PublicFiles.PathOf(project, file),
         .. file.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ? (project.Presets ?? new Dictionary<string, ImagePreset>()).Select(p => ImagesApi.PathOf(project, file, p.Key, p.Value)) : [],
+        .. VideosApi.AddressesOf(project, file, options),
     ];
 
     /// <summary>Removes the files under these paths from the CDN, for example because they are not public any more.</summary>
-    public static void Purge(Project project, IReadOnlyList<string> prefixes, StorageEngine storage, Outbox outbox)
+    public static void Purge(Project project, IReadOnlyList<string> prefixes, StorageEngine storage, Outbox outbox, ServerOptions options)
     {
         if (project.Cdn is null || prefixes.Count == 0) return;
-        if (project.Cdn.Type != CdnType.Purge)
+        if (CdnPurger.Everything(project, project.Cdn) is { } everything)
         {
             // The version comes before the path, so only the whole project has a common start.
-            foreach (var kind in new[] { "f", "i" }) outbox.Add(new Delivery(project.Id, Outbox.Cdn, Purge: $"/{kind}/{project.Slug}/"), always: true);
+            foreach (var start in everything) outbox.Add(new Delivery(project.Id, Outbox.Cdn, Purge: start), always: true);
             return;
         }
 
@@ -171,7 +177,7 @@ internal static class EventsApi
             do
             {
                 var page = storage.List(project.Id, prefix, cursor);
-                foreach (var address in page.Files.SelectMany(f => AddressesOf(project, f))) outbox.Add(new Delivery(project.Id, Outbox.Cdn, Purge: address), always: true);
+                foreach (var address in page.Files.SelectMany(f => AddressesOf(project, f, options))) outbox.Add(new Delivery(project.Id, Outbox.Cdn, Purge: address), always: true);
                 cursor = page.Next;
             }
             while (cursor is not null);

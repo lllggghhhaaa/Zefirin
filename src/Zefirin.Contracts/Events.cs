@@ -57,6 +57,34 @@ public sealed record CdnSettings(CdnType Type, string BaseUrl, string? Zone = nu
 
 public sealed record CdnInfo(CdnSettings Settings, DeliveryStatus Status);
 
+public enum CdnCheckType
+{
+    /// <summary>The CDN gets files from this server.</summary>
+    Reach,
+    /// <summary>It keeps them.</summary>
+    Cache,
+    /// <summary>The query string makes another address.</summary>
+    Query,
+    /// <summary>Browsers get only image formats they accept.</summary>
+    Formats,
+    /// <summary>What is deleted here leaves the CDN.</summary>
+    Purge,
+}
+
+public enum CdnCheckState
+{
+    Good,
+    Bad,
+    /// <summary>Not needed, or not possible because of another problem.</summary>
+    Skipped,
+}
+
+/// <param name="Text">What was found, and what to do about it.</param>
+public sealed record CdnCheck(CdnCheckType Type, CdnCheckState State, string Text);
+
+/// <summary>What a test of the CDN found.</summary>
+public sealed record CdnTest(IReadOnlyList<CdnCheck> Checks);
+
 /// <param name="Month">The first day of it, in UTC.</param>
 /// <param name="BytesSent">Downloads. What a CDN sends from its cache isn't known here.</param>
 public sealed record UsageInfo(DateOnly Month, long Requests, long BytesReceived, long BytesSent);

@@ -17,7 +17,8 @@ public sealed record Project(
     ProjectLimits? Limits = null, IReadOnlyDictionary<string, StoredConnection>? Connections = null, VersionSettings? Versions = null,
     IReadOnlyDictionary<string, BackupJob>? Backups = null,
     IReadOnlyDictionary<string, StoredWebhook>? Webhooks = null, CdnSettings? Cdn = null, OriginSettings? Origin = null,
-    ImmutableDictionary<string, StoredFocus>? Focus = null, IReadOnlyList<PathRule>? Rules = null, ColdSettings? Cold = null, bool StorePngAsJxl = false)
+    ImmutableDictionary<string, StoredFocus>? Focus = null, IReadOnlyList<PathRule>? Rules = null, ColdSettings? Cold = null, bool StorePngAsJxl = false,
+    VideoSettings? Videos = null)
 {
     /// <summary>Null if none is set for this content.</summary>
     public FocusPoint? FocusOf(Storage.FileEntry file) => Focus?.GetValueOrDefault(file.Path) is { } focus && focus.Sha256 == file.Hash.ToString() ? focus.Point : null;
@@ -27,6 +28,24 @@ public sealed record Project(
 
     [JsonIgnore]
     public Storage.KeepPolicy? KeepPolicy => Versions is null ? null : new(TimeSpan.FromDays(Versions.KeepDays), Versions.MaxVersions ?? int.MaxValue, Limits?.MaxBytes);
+
+    /// <summary>What to do with videos and audio at this path; null for nothing.</summary>
+    public VideoSettings? VideosAt(string path)
+    {
+        if (Videos is not { Rules: { } rules } settings) return Videos;
+        if (rules.Where(r => path.StartsWith(r.Prefix, StringComparison.Ordinal)).MaxBy(r => r.Prefix.Length) is not { } rule) return settings;
+        return rule.Enabled == false ? null : settings with
+        {
+            Replace = rule.Replace ?? settings.Replace, ReplaceHdr = rule.ReplaceHdr ?? settings.ReplaceHdr, Early = rule.Early ?? settings.Early, Av1Views = rule.Av1Views ?? settings.Av1Views,
+        };
+    }
+
+    /// <summary>
+    /// Whether an upload whose smaller video is known already may get that one at once. Not if it could be one of HDR
+    /// from another path, and those stay here.
+    /// </summary>
+    public bool AcceptsConverted(string path) =>
+        VideosAt(path) is { Replace: true } settings && (settings.ReplaceHdr || Videos is { ReplaceHdr: false } all && all.Rules?.Any(r => r.ReplaceHdr == true) != true);
 
     public bool IsPublic(string path) => PublicPaths?.Any(p => path.StartsWith(p, StringComparison.Ordinal)) == true;
 }
@@ -231,7 +250,7 @@ public sealed class Catalog : IDisposable
             Database.Write(change =>
             {
                 change.Run("DELETE FROM projects WHERE id = $id", ("$id", id.ToString()));
-                foreach (var table in new[] { "keys", "focus", "usage", "days", "sizes", "transfers" }) change.Run($"DELETE FROM {table} WHERE project = $id", ("$id", id.ToString()));
+                foreach (var table in new[] { "keys", "focus", "usage", "days", "sizes", "transfers", "videos", "views" }) change.Run($"DELETE FROM {table} WHERE project = $id", ("$id", id.ToString()));
             });
             if (!_byId.TryRemove(id, out var project)) return;
             _bySlug.TryRemove(project.Slug, out _);

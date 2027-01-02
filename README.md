@@ -6,6 +6,8 @@ A self-hosted server for files, built for speed with small ones. It has its own 
 - **Safe storage**: an upload is confirmed once it is on disk, with copies on several drives, repair, trash and versions
 - **Less space**: compression, and large files with the same content stored once
 - **Images** resized on request as JPEG XL, AVIF or WebP
+- **Videos and audio** made smaller in the background, with preview images and HLS, if you add FFmpeg
+- **Private data** such as the place removed from photos and videos
 - **Signed URLs**, uploads that can continue after an interruption, webhooks and CDN support
 - **Connections** to S3, Azure and SFTP for import, export, backups and cold storage
 
@@ -52,7 +54,7 @@ There are clients for [.NET](src/Zefirin.Client/README.md) (`dotnet add package 
 ## Documentation
 
 - [Settings](docs/settings.md)
-- [API](docs/api.md): files, signed URLs, images, limits, connections, webhooks
+- [API](docs/api.md): files, signed URLs, images, videos, limits, connections, webhooks
 - [Operation](docs/operation.md): service, updates, copies, drives, backups, metrics
 - [How it stores files](docs/storage.md)
 - [Development](docs/development.md): build, test, measure

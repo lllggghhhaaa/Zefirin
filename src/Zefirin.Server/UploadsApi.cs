@@ -79,6 +79,7 @@ internal static class UploadsApi
                 ExpectedHash = expected,
                 Quota = found.Quota,
                 Precondition = precondition,
+                Metadata = Rules.Metadata(found, upload.Path),
             }, http.RequestAborted);
             http.Response.Headers.ETag = $"\"{entry.Hash}\"";
             return TypedResults.Json(FilesApi.Info(http, options, found, entry), ZefirinJson.Default.FileInfo, statusCode: created ? 201 : 200);

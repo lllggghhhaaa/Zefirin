@@ -3,6 +3,7 @@ using Zefirin.ImageWorker;
 
 // Started by the server, which sends jobs through standard input and reads the results from standard output.
 // Decoders of image formats have had many security holes, so they run here, away from the keys and files.
+if (args is ["run", var folder, var megabytes, var program, .. var arguments]) return ProgramRunner.Run(folder, int.Parse(megabytes), program, arguments);
 if (OperatingSystem.IsLinux()) LinuxSandbox.Restart(args[0], args.Length > 1 ? args[1] : null);
 await using var input = Console.OpenStandardInput();
 await using var output = Console.OpenStandardOutput();
@@ -20,6 +21,8 @@ while (await Protocol.ReadAsync(input, ImagingJson.Default.ImageJob, int.MaxValu
     var (result, image) = job.Format == ImageJob.SandboxTest ? (SandboxTest.Run(job.Position), []) : forJpegs ? RunJpeg(job, data) : Processor.Run(job, data);
     await Protocol.WriteAsync(output, result, ImagingJson.Default.ImageJobResult, image);
 }
+
+return 0;
 
 static (ImageJobResult, byte[]) RunJpeg(ImageJob job, byte[] data)
 {

@@ -1,10 +1,11 @@
 using Zefirin.Contracts;
+using Zefirin.Server.Videos;
 using Zefirin.Storage;
 
 namespace Zefirin.Server;
 
 /// <summary>Turns what happens on the server into events, purges and alerts.</summary>
-internal sealed class Events(Catalog catalog, StorageEngine storage, Outbox outbox, Transfers transfers, EarlyImages images, LosslessImages lossless, ColdStorage cold, ServerOptions options, ILogger<Events> logger) : BackgroundService
+internal sealed class Events(Catalog catalog, StorageEngine storage, Outbox outbox, Transfers transfers, EarlyImages images, LosslessImages lossless, VideoJobs videos, ColdStorage cold, ServerOptions options, ILogger<Events> logger) : BackgroundService
 {
     private readonly Dictionary<string, string> _problems = [];
 
@@ -20,6 +21,7 @@ internal sealed class Events(Catalog catalog, StorageEngine storage, Outbox outb
     {
         if (catalog.Find(projectId) is not { } project) return;
         if (!file.IsDeletion && !lossless.Add(project, file)) images.Add(project, file);
+        if (!file.IsDeletion && !file.IsRestored && !ReferenceEquals(file, previous)) videos.Add(project, file);
         if (project.Webhooks is { Count: > 0 } && !(file.IsDeletion && previous is null))
         {
             outbox.Publish(project, file.IsDeletion
@@ -29,7 +31,7 @@ internal sealed class Events(Catalog catalog, StorageEngine storage, Outbox outb
 
         // The address of the old content would go on showing it, or its old type, for as long as the CDN keeps it.
         if (project.Cdn is not null && previous is not null && project.IsPublic(file.Path) && (file.IsDeletion || file.Hash != previous.Hash || file.ContentType != previous.ContentType))
-            foreach (var address in EventsApi.AddressesOf(project, previous)) outbox.Add(new Delivery(project.Id, Outbox.Cdn, Purge: address));
+            foreach (var address in EventsApi.AddressesOf(project, previous, options)) outbox.Add(new Delivery(project.Id, Outbox.Cdn, Purge: address), always: project.Cdn.Type == CdnType.Purge);
     }
 
     private void OnTransfer(Guid projectId, TransferInfo transfer)
@@ -82,6 +84,7 @@ internal sealed class Events(Catalog catalog, StorageEngine storage, Outbox outb
         var health = storage.Health();
         if (health.Damaged is { Count: > 0 } damaged) yield return new("damaged", $"{damaged.Count} files are damaged and have no good copy.");
         if (health.LostParts > 0) yield return new("lost", $"The storage was found damaged in {health.LostParts} places at the start: files may be missing, or be back in an older state. The log of the server tells where.");
+        if (videos.Problem is { } waiting) yield return new("videos", $"Videos can't be processed: {waiting}");
         foreach (var backup in transfers.BackupProblems()) yield return new($"backup:{backup.Project}/{backup.Backup}", $"The backup '{backup.Backup}' of project '{backup.Project}' is not complete: {backup.Problem}");
         foreach (var project in catalog.Projects)
         {
