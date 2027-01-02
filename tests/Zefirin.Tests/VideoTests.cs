@@ -25,6 +25,12 @@ public sealed class VideoTests : StorageTestBase
     [Fact]
     public async Task Load_can_be_measured()
     {
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
+        {
+            Assert.Null(SystemLoad.Processors());
+            return;
+        }
+
         var before = SystemLoad.Processors()!.Value;
         await Task.Delay(300);
         var after = SystemLoad.Processors()!.Value;
@@ -90,6 +96,15 @@ public sealed class VideoTests : StorageTestBase
         Assert.Single(arguments, "-i");
         Assert.Contains("[0:0]scale=1920:1080:flags=lanczos,setsar=1,format=yuv420p,trim=end=8,split=2[v0][s1];[s1]scale=640:360:flags=lanczos,setsar=1[v1]", arguments);
         Assert.Equal(["sizes", "sizes", "av1", "poster"], new[] { "720p", "360p-parts", "av1", "poster" }.Select(VideoVersions.GroupOf));
+    }
+
+    [Fact]
+    public void The_false_error_of_FFmpeg_8_is_not_taken_for_one()
+    {
+        const string no = "[opus @ 0x5621f37f5700] Error parsing Opus packet header.";
+        Assert.Equal("", FFmpeg.PlayErrors(no));
+        Assert.Equal("", FFmpeg.PlayErrors(""));
+        Assert.Equal("[opus @ 0x1] Error decoding", FFmpeg.PlayErrors($"{no}\n[opus @ 0x1] Error decoding\n"));
     }
 
     [Fact]

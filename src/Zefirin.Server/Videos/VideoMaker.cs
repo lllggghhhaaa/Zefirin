@@ -21,6 +21,7 @@ internal sealed class VideoMaker(ServerOptions options, StorageEngine storage, V
     private static readonly (string List, string[] Names)[] Needed = [("-encoders", ["libx264", "libsvtav1", "libopus", "aac", "mjpeg"]), ("-filters", ["zscale", "tonemap"])];
 
     private readonly SemaphoreSlim _urgent = new(2);
+    private readonly SemaphoreSlim _checking = new(1);
     private readonly ConcurrentDictionary<(Guid, BlobHash), Task<MediaInfo?>> _looking = new();
     private int _waiting;
     private volatile string? _problem;
@@ -63,8 +64,11 @@ internal sealed class VideoMaker(ServerOptions options, StorageEngine storage, V
         if (_programs is not { } programs) return false;
         if (_checked) return true;
         var folder = Path.Combine(_root, "check");
+        // Right after the start several may need it, and would delete each other's folder.
+        await _checking.WaitAsync(cancellationToken);
         try
         {
+            if (_checked) return true;
             Directory.CreateDirectory(folder);
             string? problem = null;
             var missing = new List<string>();
@@ -85,6 +89,7 @@ internal sealed class VideoMaker(ServerOptions options, StorageEngine storage, V
         finally
         {
             TryDelete(folder);
+            _checking.Release();
         }
 
         return _checked = _problem is null;
@@ -441,7 +446,8 @@ internal sealed class VideoMaker(ServerOptions options, StorageEngine storage, V
         }
 
         var played = await runner.RunAsync(_programs.Value.Ffmpeg, FFmpeg.Play(output), folder, 2, priority, cancellationToken);
-        if (played.ExitCode != 0 || played.Error.Length > 0) throw new VideoException($"The result doesn't play: {Short(played.Error)}", busy: false);
+        var errors = FFmpeg.PlayErrors(played.Error);
+        if (played.ExitCode != 0 || errors.Length > 0) throw new VideoException($"The result doesn't play: {Short(errors)}", busy: false);
     }
 
     private static void TryDelete(string folder)

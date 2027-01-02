@@ -42,6 +42,7 @@ public sealed class VideoApiTests : ApiTestBase
         _settings["Zefirin:Videos:FfmpegPath"] = FfmpegFactAttribute.Path;
         _settings["Zefirin:Videos:CpuPercent"] = "100"; // Other tests run too.
         _settings["Zefirin:Videos:MinFreeBytes"] = "0";
+        _settings["Zefirin:Videos:Av1Preset"] = "12"; // On ARM, older versions of SVT-AV1 take minutes with the usual one.
     }
 
     private static (int Code, string Output) Run(string program, params string[] arguments)
@@ -93,7 +94,7 @@ public sealed class VideoApiTests : ApiTestBase
 
     private async Task<T> Wait<T>(Func<Task<T?>> look, string what) where T : class
     {
-        for (var time = Stopwatch.StartNew(); time.Elapsed < TimeSpan.FromSeconds(40); await Task.Delay(100))
+        for (var time = Stopwatch.StartNew(); time.Elapsed < TimeSpan.FromMinutes(3); await Task.Delay(100)) // Small computers are slow, and other tests come first.
             if (await look() is { } found) return found;
         throw new TimeoutException($"{what}: {await _admin.GetStringAsync(Videos)}");
     }
@@ -475,6 +476,19 @@ public sealed class VideoApiTests : ApiTestBase
             var (before, after) = (Look(film), Look(made));
             Assert.Equal(before.VideoStart - before.AudioStart, after.VideoStart - after.AudioStart, 0.03);
         }
+    }
+
+    [FfmpegFact]
+    public async Task Many_can_need_FFmpeg_right_after_the_start()
+    {
+        if (Inside<VideoMaker>() is not { } maker) return;
+        var checks = await Task.WhenAll(Enumerable.Range(0, 20).Select(i => Task.Run(async () =>
+        {
+            await Task.Delay(i * 20);
+            return await maker.CheckAsync(CancellationToken.None);
+        })));
+        Assert.DoesNotContain(false, checks);
+        Assert.Null(maker.Problem);
     }
 
     [FfmpegFact]

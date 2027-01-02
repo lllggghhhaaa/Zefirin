@@ -257,6 +257,11 @@ internal static class FFmpeg
     /// <summary>Plays all of it without showing it. With exact times: rounded to the usual distance, two pictures could get the same one, which FFmpeg takes for an error.</summary>
     public static string[] Play(string input) => [.. Quiet, "-xerror", "-threads", "2", .. Safe, "-i", input, "-map", "0", "-enc_time_base:v", "1:90000", "-f", "null", "-"];
 
+    /// <summary>What was wrong while playing; empty if nothing.</summary>
+    public static string PlayErrors(string output) =>
+        // FFmpeg 8.0 says this at the end of each file with Opus. If a packet really is broken, the decoder complains too.
+        string.Join('\n', output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(l => !l.EndsWith("Error parsing Opus packet header.", StringComparison.Ordinal)));
+
     /// <summary>The same pictures and sound in small parts, for HLS.</summary>
     public static string[] Fragment(string input, string output) =>
         [.. Quiet, .. Safe, "-i", input, "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-map_metadata", "-1", "-movflags", "+frag_keyframe+empty_moov+default_base_moof+global_sidx", "-min_frag_duration", "4000000", "-f", "mp4", output];

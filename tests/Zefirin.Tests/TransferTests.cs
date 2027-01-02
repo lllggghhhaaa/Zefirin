@@ -42,7 +42,7 @@ public sealed class TransferTests : ApiTestBase
             await Task.Delay(20);
         }
 
-        throw new TimeoutException("The transfer did not end.");
+        throw new TimeoutException($"The transfer did not end: {await _admin.GetStringAsync($"{Shop}/transfers/{id}")}. Requests: {_s3.Requests}. Still open: {_s3.Open}");
     }
 
     private async Task<TransferInfo> Run(TransferKind kind, string from = "", string to = "", ExistingFiles existing = ExistingFiles.Update) =>

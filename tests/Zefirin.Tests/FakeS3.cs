@@ -35,6 +35,11 @@ public sealed class FakeS3 : IAsyncDisposable
 
     public int Requests;
 
+    private readonly ConcurrentDictionary<int, (string Request, long Begun)> _open = new();
+
+    /// <summary>The requests that are not answered yet, and how long they take already.</summary>
+    public string Open => string.Join(", ", _open.Values.Select(o => $"{o.Request} for {Environment.TickCount64 - o.Begun} ms"));
+
     /// <summary>Files per page of a list. Services may return fewer than asked for.</summary>
     public int PageSize { get; set; } = 300;
 
@@ -66,7 +71,20 @@ public sealed class FakeS3 : IAsyncDisposable
 
     private async Task HandleAsync(HttpContext http)
     {
-        Interlocked.Increment(ref Requests);
+        var number = Interlocked.Increment(ref Requests);
+        _open[number] = ($"{number}: {http.Request.Method} {http.Request.Path} {http.Request.Headers.Range}", Environment.TickCount64);
+        try
+        {
+            await AnswerAsync(http);
+        }
+        finally
+        {
+            _open.TryRemove(number, out _);
+        }
+    }
+
+    private async Task AnswerAsync(HttpContext http)
+    {
         var body = new MemoryStream();
         await http.Request.Body.CopyToAsync(body);
         var data = body.ToArray();
