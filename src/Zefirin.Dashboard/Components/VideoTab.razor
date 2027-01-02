@@ -1,0 +1,384 @@
+@* What is made from a project's videos and audio files, and what is being made now. *@
+@implements IDisposable
+@inject ZefirinClient Api
+@inject IWaxDialogService Dialogs
+@inject IWaxAlertService Alerts
+@using System.Globalization
+
+@if (_queue is { Available: false })
+{
+    <WaxAlert Class="mb-6" Severity="WaxAlertSeverity.Info" Icon="info" Message="This server has no FFmpeg, so nothing is made. Set Zefirin:Videos:FfmpegPath to its program and restart the server." />
+}
+
+<ErrorNote Error="@_error" OnRetry="LoadAsync" />
+
+<WaxDialog Open="_editing" Title="@(_oldRule is null ? "New rule" : "Edit rule")" ConfirmText="Save" Error="@_dialogError" CloseOnEscape="true" OnConfirm="SaveRuleAsync" OnClosed="() => _editing = false">
+    <div class="space-y-4">
+        <WaxTextField Label="Paths starting with" @bind-Value="_prefix" Helper="e.g. stories/" />
+        <div>
+            <div class="mb-1.5 text-sm font-medium" aria-hidden="true">Process videos and audio</div>
+            <WaxSelect TValue="string" Label="Process videos and audio" @bind-Value="_ruleEnabled" Options="ProcessChoices" />
+        </div>
+        @if (_ruleEnabled != No)
+        {
+            <div>
+                <div class="mb-1.5 text-sm font-medium" aria-hidden="true">Replace originals</div>
+                <WaxSelect TValue="string" Label="Replace originals" @bind-Value="_ruleReplace" Options="Choices" />
+            </div>
+            <div>
+                <div class="mb-1.5 text-sm font-medium" aria-hidden="true">Replace HDR videos too</div>
+                <WaxSelect TValue="string" Label="Replace HDR videos too" @bind-Value="_ruleHdr" Options="Choices" />
+            </div>
+            <WaxTextField Label="Made early" @bind-Value="_ruleEarly" Placeholder="As the project" Helper="@($"e.g. poster, 720p. {None} for nothing.")" />
+            <WaxTextField Label="AV1 after this many views" @bind-Value="_ruleViews" Placeholder="As the project" Helper="0 for never" />
+        }
+    </div>
+</WaxDialog>
+
+<Section Title="Videos and audio" Description="Everything can be played as it was uploaded right away. Smaller versions are made later, while the processor has time." Framed="true">
+    <WaxSettingRow Value="@(_process ?? Videos is not null)" ValueChanged="SetProcessAsync" Disabled="@(Project is null)" Title="Process videos and audio"
+                   Description="Gives preview images, smaller sizes, HLS and Opus to those who ask for them." />
+    <WaxSettingRow Value="@(_replace ?? Videos?.Replace == true)" ValueChanged="SetReplaceAsync" Disabled="@(Videos is null)" Title="Replace originals"
+                   Description="A smaller H.264 video takes the place of each one, if it saves enough. The original is deleted later, usually after a day." />
+    <WaxSettingRow Value="@(Videos?.ReplaceHdr == true)" ValueChanged="on => SaveAsync(Videos! with { ReplaceHdr = on })" Disabled="@(Videos?.Replace != true)" Title="Also HDR videos"
+                   Description="Many phones record in HDR. The new ones have normal colors, and the others are lost for good." />
+</Section>
+
+@if (Videos is { } settings)
+{
+    <Section Title="Made early" Description="From each new file, before anyone asks. Everything else is made on the first request, which gets the original." Framed="true">
+        <div class="flex flex-wrap gap-2">
+            @foreach (var name in Names)
+            {
+                <WaxChip @key="name" Value="@(settings.Early?.Contains(name) == true)" ValueChanged="on => SetEarlyAsync(name, on)">@TitleOf(name)</WaxChip>
+            }
+        </div>
+        <div class="mt-5 flex flex-wrap items-center gap-3">
+            <div class="min-w-64 flex-1"><WaxTextField Label="AV1 after this many views" @bind-Value="_views" Helper="Even smaller, but slow to make. 0 for never." /></div>
+            <WaxButton Variant="WaxButtonVariant.Outlined" OnClick="SaveViewsAsync">Save</WaxButton>
+        </div>
+    </Section>
+
+    <Section Title="Sizes and quality" Description="What is empty is as the server has it. A change makes everything again when it is asked for, but videos that took the place of their original stay." Framed="true">
+        <div class="grid gap-4 sm:grid-cols-2">
+            <WaxTextField Label="Sizes" @bind-Value="_sizes" Placeholder="360, 480, 720, 1080" Helper="Shorter side of each version" />
+            <WaxTextField Label="Sizes in HLS" @bind-Value="_hlsSizes" Placeholder="@(string.IsNullOrWhiteSpace(_sizes) ? "360, 720, 1080" : "All sizes")" Helper="Players choose one of them" />
+            @foreach (var number in _numbers)
+            {
+                <WaxTextField @key="number" Label="@number.Label" @bind-Value="number.Text" Placeholder="As the server" Helper="@number.Helper" />
+            }
+        </div>
+        <div class="mt-5 flex justify-end"><WaxButton Variant="WaxButtonVariant.Outlined" OnClick="SaveQualityAsync">Save</WaxButton></div>
+    </Section>
+
+    <Section Title="Rules for paths" Description="Other settings for videos and audio under a path. If several fit, the longest path counts.">
+        <Action><WaxButton Class="shrink-0 whitespace-nowrap" Variant="WaxButtonVariant.Outlined" OnClick="() => EditRule(null)">New rule</WaxButton></Action>
+        <ChildContent>
+            <WaxDataTable Items="@(settings.Rules ?? [])" Label="Rules for paths" RowKey="r => r.Prefix" MinWidth="36rem" MaxHeight="none">
+                <ChildContent>
+                    <WaxDataColumn TItem="VideoRule" Title="Paths starting with" Value="r => r.Prefix" />
+                    <WaxDataColumn TItem="VideoRule" Title="Rule" Value="r => RuleText(r)" />
+                    <WaxDataColumn TItem="VideoRule" Title="Actions" Align="WaxColumnAlign.Center" Width="7rem" Context="rule">
+                        <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Edit the rule for {rule.Prefix}")" OnClick="() => EditRule(rule)"><LucideIcon Name="pencil" Size="15" /></WaxIconButton>
+                        <WaxIconButton Size="WaxIconButtonSize.Small" Title="@($"Delete the rule for {rule.Prefix}")" OnClick="() => DeleteRuleAsync(rule)"><LucideIcon Name="trash" Size="15" /></WaxIconButton>
+                    </WaxDataColumn>
+                </ChildContent>
+                <EmptyContent><Empty Headline="No rules" Detail="All paths are treated the same." /></EmptyContent>
+            </WaxDataTable>
+        </ChildContent>
+    </Section>
+
+    @if (_queue is { Available: true } queue)
+    {
+        <Section Title="Queue">
+            <div class="mb-4 grid gap-4 sm:grid-cols-3">
+                <Tile Label="Waiting" Icon="list-video" Value="@queue.Waiting.ToString("N0")" Note="@queue.Problem" Warn="@(queue.Problem is not null)" />
+                <Tile Label="Processor for encoding" Icon="cpu" Value="@($"{queue.ProcessorPercent}%")" Note="For all projects, right now" />
+                <Tile Label="Saved" Icon="hard-drive" Value="@Format.Bytes(Math.Max(0, queue.ReplacedBytes - queue.StoredBytes))" Note="@($"Originals replaced since the server started: {queue.Replaced:N0}")" />
+            </div>
+            <WaxDataTable Items="queue.Next" Label="Queue" RowKey="@(j => (j.Path, j.Version))" MinWidth="36rem" MaxHeight="none">
+                <ChildContent>
+                    <WaxDataColumn TItem="VideoJob" Title="Path" Value="j => j.Path" />
+                    <WaxDataColumn TItem="VideoJob" Title="Makes" Value="j => TitleOf(j.Version)" Width="11rem" />
+                    <WaxDataColumn TItem="VideoJob" Title="Progress" Value="@(j => j.Progress is { } progress ? progress.ToString("P0", CultureInfo.InvariantCulture) : "Waits")" Align="WaxColumnAlign.End" Width="7rem" />
+                </ChildContent>
+                <EmptyContent><Empty Headline="Nothing to do" Detail="All videos and audio files are processed." /></EmptyContent>
+            </WaxDataTable>
+        </Section>
+    }
+}
+
+@code {
+    private const string AsProject = "project", Yes = "yes", No = "no", None = "none";
+    private static readonly WaxSelectOptionItem[] Choices = [new(AsProject, "As the project"), new(Yes, "Yes"), new(No, "No")];
+    private static readonly WaxSelectOptionItem[] ProcessChoices = [new(AsProject, "Yes"), new(No, "No, only store them")];
+
+    private string[] Names => ["poster", .. (Videos?.Sizes ?? [360, 480, 720, 1080]).Order().Select(s => $"{s}p"), "hls", "av1", "opus", "aac"];
+
+    private sealed class Number(string label, string helper, Func<VideoSettings, int?> read)
+    {
+        public string Label => label;
+        public string Helper => helper;
+        public string Text { get; set; } = "";
+        public void Read(VideoSettings? settings) => Text = (settings is null ? null : read(settings))?.ToString(CultureInfo.InvariantCulture) ?? "";
+    }
+
+    private readonly Number[] _numbers =
+    [
+        new("Largest replacement", "Shorter side, also of AV1", s => s.MaxHeight), new("Smallest saving in percent", "What saves less stays as it is", s => s.MinSaving),
+        new("H.264 quality", "10 to 40. Lower is better and larger.", s => s.H264Quality), new("AV1 quality", "15 to 60. Lower is better and larger.", s => s.Av1Quality),
+        new("Opus in kbit/s", "16 to 510", s => s.OpusKilobits), new("AAC in kbit/s", "32 to 320, also in videos", s => s.AacKilobits),
+    ];
+    private string _sizes = "", _hlsSizes = "";
+    private bool _editing;
+    private VideoRule? _oldRule;
+    private string? _dialogError;
+    private string _prefix = "", _ruleEnabled = AsProject, _ruleReplace = AsProject, _ruleHdr = AsProject, _ruleEarly = "", _ruleViews = "";
+
+    private readonly CancellationTokenSource _leaving = new();
+    private VideoQueue? _queue;
+    private string? _error;
+    private string _views = "";
+    private VideoSettings? _shown;
+    private bool? _process, _replace; // While it is changed. Without it, the switch would not go back after "Cancel".
+
+    [Parameter, EditorRequired] public string Slug { get; set; } = "";
+
+    [Parameter, EditorRequired] public ProjectInfo? Project { get; set; }
+
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private VideoSettings? Videos => Project?.Videos;
+
+    private static string TitleOf(string name) => name switch
+    {
+        "replace" => "Smaller original",
+        "poster" => "Preview image",
+        "hls" => "HLS",
+        "av1" => "AV1",
+        "opus" => "Opus",
+        "aac" => "AAC",
+        _ when name.EndsWith("-parts", StringComparison.Ordinal) => $"{name[..^6]} for HLS",
+        _ => name,
+    };
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+        _ = WatchAsync();
+    }
+
+    // The project often arrives only after the tab is shown.
+    protected override void OnParametersSet()
+    {
+        if (ReferenceEquals(_shown, Videos)) return;
+        _shown = Videos;
+        _views = _shown?.Av1Views.ToString(CultureInfo.InvariantCulture) ?? "";
+        (_sizes, _hlsSizes) = (string.Join(", ", _shown?.Sizes ?? []), string.Join(", ", _shown?.HlsSizes ?? []));
+        foreach (var number in _numbers) number.Read(_shown);
+    }
+
+    private async Task WatchAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(3));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_leaving.Token))
+            {
+                if (Videos is null || _error is not null) continue;
+                await InvokeAsync(async () =>
+                {
+                    await LoadAsync();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException)
+        {
+            // The tab was left.
+        }
+    }
+
+    public void Dispose()
+    {
+        _leaving.Cancel();
+        _leaving.Dispose();
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            _queue = await Api.VideosAsync(Slug);
+            _error = null;
+        }
+        catch (ZefirinException e)
+        {
+            _error = e.Message;
+        }
+    }
+
+    private async Task SetProcessAsync(bool on)
+    {
+        _process = on;
+        var hasMore = Videos is { } settings && settings with { Replace = false, ReplaceHdr = false, Early = null, Av1Views = 100 } != new VideoSettings();
+        if (on || !hasMore || await Dialogs.ConfirmAsync(new WaxConfirmRequest
+            { Title = "Turn off videos and audio?", Description = "This also deletes the project's sizes, quality and rules for paths.", ConfirmText = "Turn off", Danger = true }))
+            await SaveAsync(on ? new VideoSettings() : new VideoSettings(Enabled: false));
+        _process = null;
+    }
+
+    private async Task SetReplaceAsync(bool on)
+    {
+        _replace = on;
+        if (Videos is { } settings && (!on || await Dialogs.ConfirmAsync(new WaxConfirmRequest
+            {
+                Title = "Replace originals?",
+                Description = "This also replaces the videos that are here. The new ones look almost the same, but some quality is lost for good: originals are deleted later, usually after a day, also if the project keeps versions. Paths whose rule keeps metadata are left alone.",
+                ConfirmText = "Replace",
+                Danger = true,
+            })))
+            await SaveAsync(settings with { Replace = on });
+        _replace = null;
+    }
+
+    private Task SetEarlyAsync(string name, bool on) => Videos is not { } settings ? Task.CompletedTask
+        : SaveAsync(settings with { Early = [.. Names.Where(n => n == name ? on : settings.Early?.Contains(n) == true)] });
+
+    private async Task SaveViewsAsync()
+    {
+        if (!int.TryParse(_views, NumberStyles.None, CultureInfo.InvariantCulture, out var views))
+        {
+            Alerts.Error("Views must be a whole number.");
+            return;
+        }
+
+        if (Videos is { } settings && await SaveAsync(settings with { Av1Views = views })) Alerts.Success("Saved.");
+    }
+
+    /// <summary>Null if it is not a list of numbers.</summary>
+    private static List<int>? ReadSizes(string text)
+    {
+        var sizes = new List<int>();
+        foreach (var part in text.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (!int.TryParse(part.EndsWith('p') ? part[..^1] : part, NumberStyles.None, CultureInfo.InvariantCulture, out var size)) return null;
+            sizes.Add(size);
+        }
+
+        return sizes;
+    }
+
+    private async Task SaveQualityAsync()
+    {
+        if (Videos is not { } settings) return;
+        if (ReadSizes(_sizes) is not { } sizes || ReadSizes(_hlsSizes) is not { } hls)
+        {
+            Alerts.Error("Sizes must be numbers with commas between them, such as 360, 720.");
+            return;
+        }
+
+        var values = new int?[_numbers.Length];
+        for (var i = 0; i < values.Length; i++)
+        {
+            if (string.IsNullOrWhiteSpace(_numbers[i].Text)) continue;
+            if (!int.TryParse(_numbers[i].Text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var value))
+            {
+                Alerts.Error($"{_numbers[i].Label} must be a whole number, or empty.");
+                return;
+            }
+
+            values[i] = value;
+        }
+
+        // Sizes that are gone can't be made early any more.
+        var early = settings.Early?.Where(n => !int.TryParse(n.TrimEnd('p'), out var size) || (sizes.Count > 0 ? sizes : [360, 480, 720, 1080]).Contains(size)).ToList();
+        if (await SaveAsync(settings with
+            {
+                Early = early,
+                Sizes = sizes.Count > 0 ? sizes : null, HlsSizes = hls.Count > 0 ? hls : null,
+                MaxHeight = values[0], MinSaving = values[1], H264Quality = values[2], Av1Quality = values[3], OpusKilobits = values[4], AacKilobits = values[5],
+            })) Alerts.Success("Saved.");
+    }
+
+    private static string RuleText(VideoRule rule)
+    {
+        if (rule.Enabled == false) return "Only stored";
+        var parts = new List<string>();
+        if (rule.Replace is { } replace) parts.Add(replace ? "originals replaced" : "originals stay");
+        if (rule.ReplaceHdr is { } hdr) parts.Add(hdr ? "HDR replaced too" : "HDR stays");
+        if (rule.Early is { } early) parts.Add(early.Count == 0 ? "nothing early" : $"early: {string.Join(", ", early.Select(TitleOf))}");
+        if (rule.Av1Views is { } views) parts.Add(views == 0 ? "no AV1" : $"AV1 after {views:N0} views");
+        return parts.Count == 0 ? "As the project" : string.Join("; ", parts);
+    }
+
+    private static string ChoiceOf(bool? value) => value is null ? AsProject : value.Value ? Yes : No;
+
+    private static bool? ValueOf(string choice) => choice == AsProject ? null : choice == Yes;
+
+    private void EditRule(VideoRule? rule)
+    {
+        (_editing, _dialogError, _oldRule) = (true, null, rule);
+        (_prefix, _ruleEnabled) = (rule?.Prefix ?? "", rule?.Enabled == false ? No : AsProject);
+        (_ruleReplace, _ruleHdr) = (ChoiceOf(rule?.Replace), ChoiceOf(rule?.ReplaceHdr));
+        _ruleEarly = rule?.Early is { } early ? early.Count == 0 ? None : string.Join(", ", early) : "";
+        _ruleViews = rule?.Av1Views?.ToString(CultureInfo.InvariantCulture) ?? "";
+    }
+
+    private async Task SaveRuleAsync()
+    {
+        if (Videos is not { } settings) return;
+        int? views = null;
+        if (!string.IsNullOrWhiteSpace(_ruleViews))
+        {
+            if (!int.TryParse(_ruleViews.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var number))
+            {
+                _dialogError = "Views must be a whole number, or empty.";
+                return;
+            }
+
+            views = number;
+        }
+
+        var early = _ruleEarly.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var rule = _ruleEnabled == No ? new VideoRule(_prefix.Trim(), Enabled: false)
+            : new VideoRule(_prefix.Trim(), null, ValueOf(_ruleReplace), ValueOf(_ruleHdr), early.Length == 0 ? null : early is [None] ? [] : early, views);
+        try
+        {
+            await Api.UpdateProjectAsync(Slug, new UpdateProject(Videos: settings with { Rules = [.. (settings.Rules ?? []).Where(r => r.Prefix != _oldRule?.Prefix), rule] }));
+            _editing = false;
+        }
+        catch (ZefirinException e)
+        {
+            _dialogError = e.Message;
+            return;
+        }
+
+        await OnChanged.InvokeAsync();
+        await LoadAsync();
+    }
+
+    private async Task DeleteRuleAsync(VideoRule rule)
+    {
+        if (Videos is { } settings && await Dialogs.ConfirmAsync(new WaxConfirmRequest { Title = "Delete this rule?", Description = "Videos under this path are treated like all others then, also those that are there already.", ConfirmText = "Delete", Danger = true }))
+            await SaveAsync(settings with { Rules = [.. (settings.Rules ?? []).Where(r => r.Prefix != rule.Prefix)] });
+    }
+
+    private async Task<bool> SaveAsync(VideoSettings settings)
+    {
+        var saved = false;
+        try
+        {
+            await Api.UpdateProjectAsync(Slug, new UpdateProject(Videos: settings));
+            saved = true;
+        }
+        catch (ZefirinException e)
+        {
+            Alerts.Error(e.Message);
+        }
+
+        await OnChanged.InvokeAsync();
+        await LoadAsync();
+        return saved;
+    }
+}

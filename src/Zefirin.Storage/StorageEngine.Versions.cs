@@ -18,6 +18,22 @@ public sealed partial class StorageEngine
     /// <summary>Asked for each project; null means that nothing is kept. Without it, nothing new is kept and nothing old removed.</summary>
     public Func<Guid, KeepPolicy?>? KeepPolicy { get; set; }
 
+    /// <summary>How long the original stays readable after a converted file took its place, if that was asked for.</summary>
+    public TimeSpan KeepOriginals { get; set; }
+
+    /// <summary>The file from which the current one was made, as long as it is there. Null if it is gone, or the current one is not converted.</summary>
+    public FileEntry? OriginalOf(Guid project, FileEntry file)
+    {
+        if (!file.IsConverted) return null;
+        var versions = _projects.GetValueOrDefault(project)?.Versions(file.Path) ?? [];
+        for (var i = versions.Count - 1; i > 0; i--)
+            if (versions[i].Sequence == file.Sequence) return ProjectIndex.IsOriginal(versions[i - 1], versions[i]) ? versions[i - 1] : null;
+        return null;
+    }
+
+    /// <summary>Files that were made from this upload, or are the upload itself.</summary>
+    public IReadOnlyList<FileEntry> WithContent(Guid project, BlobHash hash) => _projects.GetValueOrDefault(project)?.WithContent(hash) ?? [];
+
     /// <summary>All versions of a file that can be read, newest first.</summary>
     public IReadOnlyList<FileVersion> Versions(Guid project, string path)
     {
@@ -227,7 +243,7 @@ public sealed partial class StorageEngine
         foreach (var (project, index) in _projects)
         {
             if (index.Dropped || index.Stats.Versions == 0) continue;
-            await Parallel.ForEachAsync(index.Expired(DateTimeOffset.UtcNow, policies(project)), new ParallelOptions { MaxDegreeOfParallelism = 64, CancellationToken = _stopping.Token },
+            await Parallel.ForEachAsync(index.Expired(DateTimeOffset.UtcNow, policies(project), KeepOriginals), new ParallelOptions { MaxDegreeOfParallelism = 64, CancellationToken = _stopping.Token },
                 async (expired, _) =>
                 {
                     var pathLock = PathLock(project, expired.Path);

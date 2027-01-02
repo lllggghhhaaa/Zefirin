@@ -127,9 +127,10 @@ public sealed partial class StorageEngine
             var length = parts.Sum(p => p.Length);
             if (length > options.MaxLength) throw TooLarge(options);
             using var reservation = upload.BeginCompletion();
-            if (upload.Packed != true && await ShouldCompressAsync(upload, parts[0], length, cancellationToken))
+            var cleaning = await ScanUploadAsync(upload, parts, length, options.Metadata, cancellationToken);
+            if (upload.Packed == true ? cleaning is not null : await ShouldCompressAsync(upload, parts[0], length, cancellationToken))
             {
-                var compressed = await CompleteCompressedAsync(index, upload, parts, options, reservation, cancellationToken);
+                var compressed = await CompleteCompressedAsync(index, upload, parts, cleaning, options, reservation, cancellationToken);
                 Finish(upload);
                 return compressed;
             }
@@ -138,10 +139,10 @@ public sealed partial class StorageEngine
             var drive = upload.Drive;
             var others = PickDrives(length, drive).Skip(1).ToList();
             var moved = false;
-            var keep = false;
+            var (keep, cleaned) = (false, false);
             try
             {
-                BlobHash hash;
+                BlobHash hash, sent;
                 long packedLength = 0;
                 using (var writer = new LargeFileWriter(others, project, id, false, 0, optional: true))
                 {
@@ -149,17 +150,26 @@ public sealed partial class StorageEngine
                     {
                         (hash, packedLength) = await FinishPackedAsync(upload, parts, options, writer, cancellationToken);
                         if (!writer.Failed) await writer.FinishAsync(cancellationToken);
+                        sent = hash;
                     }
                     else
                     {
-                        await CopyPartsAsync(upload, parts, writer, cancellationToken);
+                        using var copy = cleaning is null ? null : new CleaningCopy(cleaning);
+                        await CopyPartsAsync(upload, parts, writer, copy, cancellationToken);
                         hash = await writer.FinishAsync(cancellationToken);
-                        CheckHash(hash, options);
+                        CheckHash(sent = copy?.SentHash() ?? hash, options);
                         // The last part may have been longer in an earlier attempt.
                         RandomAccess.SetLength(upload.Data, length);
                     }
 
                     others = [.. writer.Drives];
+                }
+
+                if (cleaning is not null)
+                {
+                    // A crash before the end leaves parts that are damaged, which then have to be sent again.
+                    cleaned = true;
+                    cleaning.Write(upload.Data, undo: false);
                 }
 
                 await FlushAsync(upload);
@@ -181,6 +191,7 @@ public sealed partial class StorageEngine
                         CompressedLength = packedLength,
                         ExternalId = id,
                         Hash = hash,
+                        SentHash = OtherThan(hash, options.SentHash ?? sent),
                     }, default, reservation);
                     keep = true;
                     Finish(upload);
@@ -207,6 +218,7 @@ public sealed partial class StorageEngine
                 if (!keep)
                 {
                     foreach (var other in others) other.DeleteExternal(project, id);
+                    if (cleaned) cleaning!.Write(upload.Data, undo: true); // The parts must be as they were sent for another attempt.
                 }
             }
         }
@@ -229,24 +241,26 @@ public sealed partial class StorageEngine
 
     /// <summary>Writes a compressed copy with an ID of its own, and leaves the upload as it is.</summary>
     private async Task<(FileEntry, bool)> CompleteCompressedAsync(
-        ProjectIndex index, Upload upload, IReadOnlyList<UploadPart> parts, PutOptions options, Reservation reservation, CancellationToken cancellationToken)
+        ProjectIndex index, Upload upload, IReadOnlyList<UploadPart> parts, Cleaning? cleaning, PutOptions options, Reservation reservation, CancellationToken cancellationToken)
     {
         var (info, id) = (upload.Info, Guid.CreateVersion7());
         IReadOnlyList<Drive> drives = PickDrives(parts.Sum(p => p.Length), upload.Drive);
         var keep = false;
         try
         {
-            BlobHash hash;
+            BlobHash hash, sent;
             long length, storedLength;
+            using (var copy = cleaning is null ? null : new CleaningCopy(cleaning))
             using (var writer = new LargeFileWriter(drives, info.Project, id, true, _options.CompressionLevel))
             {
-                await CopyPartsAsync(upload, parts, writer, cancellationToken);
+                await CopyPartsAsync(upload, parts, writer, copy, cancellationToken);
                 hash = await writer.FinishAsync(cancellationToken);
+                sent = copy?.SentHash() ?? hash;
                 (length, storedLength) = (writer.Length, writer.StoredLength);
                 drives = writer.Drives;
             }
 
-            CheckHash(hash, options);
+            CheckHash(sent, options);
             var result = await CommitAsync(index, drives, options, new LogRecord
             {
                 Kind = RecordKind.PutExternal,
@@ -259,6 +273,7 @@ public sealed partial class StorageEngine
                 CompressedLength = storedLength,
                 ExternalId = id,
                 Hash = hash,
+                SentHash = OtherThan(hash, options.SentHash ?? sent),
             }, default, reservation);
             keep = true;
             return result;
@@ -316,9 +331,9 @@ public sealed partial class StorageEngine
     }
 
     /// <summary>Reads and checks all parts, and copies them to the writer; it then has the hash.</summary>
-    private static async Task CopyPartsAsync(Upload upload, IReadOnlyList<UploadPart> parts, LargeFileWriter writer, CancellationToken cancellationToken)
+    private static async Task CopyPartsAsync(Upload upload, IReadOnlyList<UploadPart> parts, LargeFileWriter writer, CleaningCopy? cleaning, CancellationToken cancellationToken)
     {
-        var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
+        var buffer = ArrayPool<byte>.Shared.Rent(Math.Max(CopyBufferSize, ChunkedFile.ChunkSize));
         try
         {
             foreach (var part in parts)
@@ -327,11 +342,22 @@ public sealed partial class StorageEngine
                 uint crc = 0;
                 for (long done = 0; done < part.Length;)
                 {
-                    var count = (int)Math.Min(CopyBufferSize, part.Length - done);
-                    var read = await RandomAccess.ReadAsync(upload.Data, buffer.AsMemory(0, count), start + done, cancellationToken);
+                    int read;
+                    if (part.Chunks is { } chunks)
+                    {
+                        read = (int)Math.Min(ChunkedFile.ChunkSize, part.Length - done);
+                        if (!await ReadChunkAsync(upload, chunks[(int)(done / ChunkedFile.ChunkSize)], buffer.AsMemory(0, read), cancellationToken)) break;
+                    }
+                    else
+                    {
+                        var count = (int)Math.Min(CopyBufferSize, part.Length - done);
+                        read = await RandomAccess.ReadAsync(upload.Data, buffer.AsMemory(0, count), start + done, cancellationToken);
+                    }
+
                     if (read == 0) break;
-                    await writer.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
                     crc = Crc32C.Continue(crc, buffer.AsSpan(0, read));
+                    cleaning?.Pass(buffer.AsSpan(0, read), start + done);
+                    await writer.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
                     done += read;
                 }
 

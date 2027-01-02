@@ -30,6 +30,17 @@ internal sealed class Database : IDisposable
     private const string HoursTable =
         "CREATE TABLE hours(hour INTEGER PRIMARY KEY, refused INTEGER NOT NULL, errors INTEGER NOT NULL, received INTEGER NOT NULL, sent INTEGER NOT NULL, times TEXT NOT NULL, files INTEGER NOT NULL, bytes INTEGER NOT NULL)";
 
+    // The state is 0 for what waits, 1 for what stays as it is, and 2 for a replaced original that is deleted at that time.
+    private const string VideosTable =
+        "CREATE TABLE videos(project TEXT, path TEXT, job TEXT, sha256 TEXT NOT NULL, added INTEGER NOT NULL, length INTEGER NOT NULL, hard INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, state INTEGER NOT NULL DEFAULT 0, version INTEGER, until INTEGER, problem TEXT, PRIMARY KEY(project, path, job)) WITHOUT ROWID";
+
+    private const string ViewsTable =
+        "CREATE TABLE views(project TEXT, path TEXT, sha256 TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY(project, path)) WITHOUT ROWID";
+
+    // By content, as reposts are the normal case. With all that is needed to put them in order.
+    private const string VideosIndex = "CREATE INDEX videos_waiting ON videos(project, sha256, job, added, hard, length) WHERE state = 0";
+    private const string ViewsIndex = "CREATE INDEX views_content ON views(project, sha256, count)";
+
     // Apart from the days, so that versions from before it can still write those. The project is empty for the whole server.
     private const string SizesTable =
         "CREATE TABLE sizes(project TEXT, day TEXT, stored INTEGER NOT NULL, PRIMARY KEY(project, day)) WITHOUT ROWID";
@@ -44,6 +55,10 @@ internal sealed class Database : IDisposable
         {DaysTable};
         {HoursTable};
         {SizesTable};
+        {VideosTable};
+        {ViewsTable};
+        {VideosIndex};
+        {ViewsIndex};
         CREATE TABLE deliveries(id INTEGER PRIMARY KEY, data TEXT NOT NULL);
         CREATE TABLE transfers(id TEXT PRIMARY KEY, project TEXT NOT NULL, data TEXT NOT NULL) WITHOUT ROWID;
         INSERT INTO meta VALUES('version', '0'), ('stamp', '');
@@ -230,7 +245,7 @@ internal sealed class Database : IDisposable
             foreach (var old in _copies.Except(copies)) old.Dispose();
             _copies = copies;
             // Databases of earlier versions don't have these. Those versions ignore them, so going back to one stays possible.
-            foreach (var (name, table) in new[] { ("days", DaysTable), ("hours", HoursTable), ("sizes", SizesTable) })
+            foreach (var (name, table) in new[] { ("days", DaysTable), ("hours", HoursTable), ("sizes", SizesTable), ("videos", VideosTable), ("views", ViewsTable), ("videos_waiting", VideosIndex), ("views_content", ViewsIndex) })
                 if (Read($"SELECT 1 FROM sqlite_master WHERE name = '{name}'", _ => 0).Count == 0) Write(change => change.Run(table));
             return [.. copies.Select(c => c.Folder!)];
         }

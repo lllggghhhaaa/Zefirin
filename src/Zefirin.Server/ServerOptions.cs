@@ -1,3 +1,4 @@
+using System.Globalization;
 using Zefirin.Storage;
 
 namespace Zefirin.Server;
@@ -27,6 +28,8 @@ public sealed class ServerOptions
 
     public ImageOptions Images { get; set; } = new();
 
+    public VideoOptions Videos { get; set; } = new();
+
     /// <summary>If false, there is no dashboard and this server is only the API.</summary>
     public bool Dashboard { get; set; } = true;
 
@@ -52,6 +55,10 @@ public sealed class ServerOptions
 
     public UpdateOptions Updates { get; set; } = new();
 
+    public TransferOptions Transfers { get; set; } = new();
+
+    public WebhookOptions Webhooks { get; set; } = new();
+
     /// <summary>Lets a monitoring system read /metrics, and nothing else. Without it, only the admin key does.</summary>
     public string? MetricsKey { get; set; }
 
@@ -63,6 +70,12 @@ public sealed class ServerOptions
 
     /// <summary>The key used until now, for one start with another one, or with none to stop encrypting.</summary>
     public string? OldSecretsKey { get; set; }
+
+    /// <summary>What is wrong with these settings; null if nothing. Not all of them are checked here.</summary>
+    internal string? Check() =>
+        Transfers.FilesAtOnce is < 1 or > 256 ? "Transfers: FilesAtOnce must be between 1 and 256."
+        : Webhooks.GiveUpAfter <= TimeSpan.Zero ? "Webhooks: GiveUpAfter must be more than 0."
+        : Videos.Check() is { } problem ? $"Videos: {problem}" : null;
 
     /// <summary>The admin key, if it should not be read from the file admin.key. At least 32 characters.</summary>
     public string? AdminKey { get; set; }
@@ -89,6 +102,129 @@ public sealed class AlertOptions
 
     /// <summary>Signs what is sent.</summary>
     public string? Secret { get; set; }
+}
+
+/// <summary>Imports, exports and backups.</summary>
+public sealed class TransferOptions
+{
+    /// <summary>How many files each one copies at the same time.</summary>
+    public int FilesAtOnce { get; set; } = 8;
+}
+
+/// <summary>What is sent to webhooks, CDNs and the address for alerts.</summary>
+public sealed class WebhookOptions
+{
+    /// <summary>What could not be delivered for this long is given up.</summary>
+    public TimeSpan GiveUpAfter { get; set; } = TimeSpan.FromDays(1);
+}
+
+/// <summary>Processing videos and audio. Nothing of it runs without FFmpeg, or before a project asks for it.</summary>
+public sealed class VideoOptions
+{
+    /// <summary>ffmpeg, with ffprobe beside it, or the folder both are in.</summary>
+    public string? FfmpegPath { get; set; }
+
+    /// <summary>How busy the whole computer is kept, 1 to 100. Encoders get what everything else leaves of it.</summary>
+    public int CpuPercent { get; set; } = 80;
+
+    /// <summary>
+    /// Another percentage for some hours of the day, such as "22-7" for the night. In the time of this computer. With 0,
+    /// only what has waited for longer than MaxWait goes on.
+    /// </summary>
+    public Dictionary<string, int> CpuHours { get; set; } = [];
+
+    /// <summary>Pieces of videos encoded at the same time, at most. Defaults to a quarter of the processors, for each has 4 threads.</summary>
+    public int Pieces { get; set; } = Math.Max(1, Environment.ProcessorCount / 4);
+
+    /// <summary>How many files are worked on at the same time, at most. Each can have several pieces.</summary>
+    public int Files { get; set; } = 3;
+
+    /// <summary>Memory one encoder may use, in MB.</summary>
+    public int MemoryMegabytes { get; set; } = 4096;
+
+    /// <summary>Folder for videos being encoded. Defaults to "video-work" on the first drive.</summary>
+    public string? WorkPath { get; set; }
+
+    /// <summary>Folder for what is made from videos and audio; it can be deleted at any time. Defaults to "video-cache" on the first drive.</summary>
+    public string? CachePath { get; set; }
+
+    /// <summary>When that takes more than this, what was not used for longest is deleted.</summary>
+    public long CacheBytes { get; set; } = 50L * 1024 * 1024 * 1024;
+
+    /// <summary>Larger files are not processed.</summary>
+    public long MaxFileBytes { get; set; } = 10L * 1024 * 1024 * 1024;
+
+    /// <summary>Longer ones are not processed.</summary>
+    public TimeSpan MaxDuration { get; set; } = TimeSpan.FromHours(4);
+
+    /// <summary>The shorter side of a video that takes the place of a larger one.</summary>
+    public int MaxHeight { get; set; } = 1080;
+
+    /// <summary>Of H.264, as x264 counts: lower is better and larger.</summary>
+    public int H264Quality { get; set; } = 23;
+
+    /// <summary>Of AV1, as SVT-AV1 counts: lower is better and larger.</summary>
+    public int Av1Quality { get; set; } = 35;
+
+    /// <summary>How long x264 looks for a smaller result: from "ultrafast" to "veryslow".</summary>
+    public string H264Preset { get; set; } = "medium";
+
+    /// <summary>The same for SVT-AV1: from 13, the fastest, to 0.</summary>
+    public int Av1Preset { get; set; } = 6;
+
+    /// <summary>Of sound as Opus, per second.</summary>
+    public int OpusKilobits { get; set; } = 96;
+
+    /// <summary>Of sound as AAC, per second. Also of the sound in videos.</summary>
+    public int AacKilobits { get; set; } = 160;
+
+    /// <summary>In percent: what would not get smaller by this much stays as it is.</summary>
+    public int MinSaving { get; set; } = 15;
+
+    /// <summary>How long an original stays after a smaller video took its place.</summary>
+    public TimeSpan KeepOriginal { get; set; } = TimeSpan.FromHours(24);
+
+    /// <summary>What has waited for longer runs with one thread, however busy the computer is.</summary>
+    public TimeSpan MaxWait { get; set; } = TimeSpan.FromDays(3);
+
+    /// <summary>Nothing is encoded while the drive with the work folder has less free space.</summary>
+    public long MinFreeBytes { get; set; } = 5L * 1024 * 1024 * 1024;
+
+    /// <summary>The percentage at this time.</summary>
+    internal int CpuPercentAt(TimeOnly time)
+    {
+        foreach (var (hours, percent) in CpuHours)
+            if (HoursOf(hours) is var (from, to) && (from < to ? time.Hour >= from && time.Hour < to : time.Hour >= from || time.Hour < to)) return percent;
+        return CpuPercent;
+    }
+
+    /// <summary>Null if it is not like "22-7".</summary>
+    private static (int From, int To)? HoursOf(string hours) =>
+        hours.Split('-') is [var a, var b] && int.TryParse(a, NumberStyles.None, CultureInfo.InvariantCulture, out var from) && int.TryParse(b, NumberStyles.None, CultureInfo.InvariantCulture, out var to)
+        && from is >= 0 and < 24 && to is >= 0 and <= 24 && from != to % 24 ? (from, to % 24) : null;
+
+    /// <summary>What is wrong with these settings; null if nothing.</summary>
+    internal string? Check()
+    {
+        if (this is not { CpuPercent: >= 1 and <= 100, Pieces: >= 1, Files: >= 1, MemoryMegabytes: >= 256 }) return "CpuPercent must be between 1 and 100, Pieces and Files at least 1, and MemoryMegabytes at least 256.";
+        var taken = new bool[24];
+        foreach (var (hours, percent) in CpuHours)
+        {
+            if (HoursOf(hours) is not var (from, to)) return $"CpuHours: '{hours}' must be two hours of the day, such as '22-7'.";
+            if (percent is < 0 or > 100) return "CpuHours must have percentages from 0 to 100.";
+            for (var hour = from; ;)
+            {
+                if (taken[hour]) return $"CpuHours has two values for {hour}:00.";
+                taken[hour] = true;
+                if ((hour = (hour + 1) % 24) == to) break;
+            }
+        }
+
+        if (!Presets.Contains(H264Preset)) return $"H264Preset must be one of {string.Join(", ", Presets)}.";
+        return Av1Preset is < 0 or > 13 ? "Av1Preset must be between 0 and 13." : Videos.VideoRecipe.Check(MaxHeight, H264Quality, Av1Quality, MinSaving, OpusKilobits, AacKilobits);
+    }
+
+    private static readonly string[] Presets = ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"];
 }
 
 public sealed class ImageOptions

@@ -144,9 +144,12 @@ internal sealed class ProjectIndex
         }
     }
 
+    public static bool IsOriginal(FileEntry older, FileEntry newer) => newer.IsConverted && !older.IsConverted && !older.IsDeletion && older.SentHash == newer.SentHash;
+
     /// <summary>Paths with versions that must go, each with the last of them.</summary>
     /// <param name="policy">Null if none is to be kept.</param>
-    public List<(string Path, ulong UpTo)> Expired(DateTimeOffset now, KeepPolicy? policy)
+    /// <param name="keepOriginals">For how long the files stay in any case from which the current ones were made.</param>
+    public List<(string Path, ulong UpTo)> Expired(DateTimeOffset now, KeepPolicy? policy, TimeSpan keepOriginals = default)
     {
         lock (_lock)
         {
@@ -157,6 +160,7 @@ internal sealed class ProjectIndex
                 for (var i = versions.Count - 1; i >= 0; i--)
                 {
                     if (versions[i].IsDeletion) continue;
+                    if (i == versions.Count - 1 && Find(path) is { } current && IsOriginal(versions[i], current) && now - current.Modified <= keepOriginals) continue;
                     if (policy is not null && now - ReplacedAt(path, versions, i) <= policy.Keep && ++kept <= policy.MaxVersions) continue;
                     expired[path] = versions[i].Sequence;
                     break;
@@ -516,7 +520,7 @@ internal sealed class ProjectIndex
     private Dictionary<BlobHash, string[]>? _byHash;
     private long _lastHashSearch;
 
-    /// <summary>Current files with this content, unless they are smaller than StorageEngine.MinKnownLength.</summary>
+    /// <summary>Current files with this content, or that were sent with it, unless they are smaller than StorageEngine.MinKnownLength.</summary>
     public IReadOnlyList<FileEntry> WithContent(BlobHash hash)
     {
         lock (_lock)
@@ -536,16 +540,26 @@ internal sealed class ProjectIndex
     private void AddHash(FileEntry file)
     {
         if (_byHash is null || file.Length < StorageEngine.MinKnownLength) return;
-        _byHash[file.Hash] = _byHash.TryGetValue(file.Hash, out var paths) ? [.. paths, file.Path] : [file.Path];
+        Add(file.Hash);
+        if (file.WasChanged) Add(file.SentHash); // Who has the original should find it too.
+
+        void Add(BlobHash hash) => _byHash[hash] = _byHash.TryGetValue(hash, out var paths) ? [.. paths, file.Path] : [file.Path];
     }
 
     /// <summary>Needs the lock.</summary>
     private void RemoveHash(FileEntry file)
     {
-        if (_byHash is null || !_byHash.TryGetValue(file.Hash, out var paths)) return;
-        string[] others = [.. paths.Where(p => p != file.Path)];
-        if (others.Length == 0) _byHash.Remove(file.Hash);
-        else _byHash[file.Hash] = others;
+        if (_byHash is null) return;
+        Remove(file.Hash);
+        if (file.WasChanged) Remove(file.SentHash);
+
+        void Remove(BlobHash hash)
+        {
+            if (!_byHash.TryGetValue(hash, out var paths)) return;
+            string[] others = [.. paths.Where(p => p != file.Path)];
+            if (others.Length == 0) _byHash.Remove(hash);
+            else _byHash[hash] = others;
+        }
     }
 
     private bool _hasFilters;

@@ -9,7 +9,7 @@ namespace Zefirin.Server;
 internal static class Metrics
 {
     public static string Write(
-        Catalog catalog, StorageEngine storage, Traffic traffic, Usage usage, Events events, Outbox outbox, ImageService images, ImageWorkers workers, ColdStorage cold)
+        Catalog catalog, StorageEngine storage, Traffic traffic, Usage usage, Events events, Outbox outbox, ImageService images, ImageWorkers workers, ColdStorage cold, Videos.VideoJobs videos, Videos.MediaRunner media)
     {
         var text = new StringBuilder();
         void Head(string name, string type, string help) => text.Append(CultureInfo.InvariantCulture, $"# HELP zefirin_{name} {help}\n# TYPE zefirin_{name} {type}\n");
@@ -77,6 +77,15 @@ internal static class Metrics
         One("images_processing_seconds_total", "counter", "Time spent on processing images, with waiting for a worker.", images.Seconds);
         One("images_waiting", "gauge", "Images being processed or waiting for a worker.", workers.Waiting);
 
+        One("videos_waiting", "gauge", "Versions of videos and audio that are to be made.", videos.Waiting);
+        One("videos_active", "gauge", "Files that are worked on.", videos.Active);
+        One("videos_made_total", "counter", "Versions of videos and audio that were made.", videos.Made);
+        One("videos_failed_total", "counter", "Attempts that failed.", videos.Failed);
+        One("videos_replaced_total", "counter", "Originals that a smaller video took the place of.", videos.Replaced);
+        One("videos_replaced_bytes_total", "counter", "Size of these originals.", videos.ReplacedBytes);
+        One("videos_stored_bytes_total", "counter", "Size of what took their place.", videos.StoredBytes);
+        One("videos_processor_share", "gauge", "Part of the computer that encoding may use now, from 0 to 1.", media.Share);
+
         One("cold_cached_total", "counter", "Reads of cold files answered from the cache.", cold.Cached);
         One("cold_fetched_total", "counter", "Cold files fetched from their connection.", cold.Fetched);
         One("cold_fetched_bytes_total", "counter", "Size of the cold files fetched.", cold.FetchedBytes);
@@ -97,6 +106,8 @@ internal static class Metrics
         One("compaction_copied_bytes_total", "counter", "Written again for that, because it was still needed.", done.CopiedBytes);
         One("compaction_freed_bytes_total", "counter", "Space that this brought.", done.FreedBytes);
         One("erased_bytes_total", "counter", "Old deleted data that was overwritten where it was.", done.ErasedBytes);
+        One("metadata_cleaned_total", "counter", "Photos and videos from which private data was removed.", storage.Metadata.Cleaned);
+        One("metadata_left_total", "counter", "Photos and videos with metadata that could not be read or removed.", storage.Metadata.Incomplete);
 
         var health = storage.Health();
         One("missing_copies", "gauge", "Files with fewer copies than they should have.", health.MissingCopies);

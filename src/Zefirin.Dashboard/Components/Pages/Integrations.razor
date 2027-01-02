@@ -54,7 +54,17 @@
         {
             <WaxAlert Class="mt-3" Message="@cdn.Status.Problem" />
         }
+        @if (_test is not null)
+        {
+            <ul class="m-0 mt-4 list-none space-y-2 p-0 text-sm" aria-label="Result of the test">
+                @foreach (var check in _test.Checks)
+                {
+                    <li class="flex items-start gap-2"><Badge Text="@CheckText(check.State)" Color="CheckColor(check.State)" /><span>@check.Text</span></li>
+                }
+            </ul>
+        }
         <div class="mt-4 flex flex-wrap gap-3">
+            <WaxButton Variant="WaxButtonVariant.Outlined" Disabled="_testing" OnClick="TestCdnAsync">@(_testing ? "Testing" : "Test")</WaxButton>
             <WaxButton Variant="WaxButtonVariant.Outlined" OnClick="PurgeAsync">Clear everything</WaxButton>
             @if (_admin)
             {
@@ -128,6 +138,8 @@
     private bool _deleted = true;
     private bool _ended = true;
     private bool _editingCdn;
+    private bool _testing;
+    private CdnTest? _test;
     private string _type = nameof(CdnType.Cloudflare);
     private string _baseUrl = "";
     private string _zone = "";
@@ -250,6 +262,7 @@
                 type, _baseUrl.Trim(), type == CdnType.Cloudflare ? _zone.Trim() : null, _token.Trim() is { Length: > 0 } token ? token : null,
                 _endpoint.Trim() is { Length: > 0 } endpoint ? endpoint : null));
             CloseCdn();
+            _test = null;
         }
         catch (ZefirinException e)
         {
@@ -265,6 +278,17 @@
         await Api.PurgeCdnAsync(Slug);
         Alerts.Success("The CDN is being cleared.");
     });
+
+    private async Task TestCdnAsync()
+    {
+        (_testing, _test) = (true, null);
+        await TryAsync(async () => _test = await Api.TestCdnAsync(Slug));
+        _testing = false;
+    }
+
+    private static string CheckText(CdnCheckState state) => state switch { CdnCheckState.Good => "Works", CdnCheckState.Bad => "Problem", _ => "Not tested" };
+
+    private static WaxColor CheckColor(CdnCheckState state) => state switch { CdnCheckState.Good => Tone.Good, CdnCheckState.Bad => Tone.Bad, _ => Tone.Quiet };
 
     private async Task DeleteCdnAsync()
     {

@@ -73,9 +73,10 @@ export class ZefirinProject {
   }
 
   // The Response of fetch, or null if there is no such file.
-  async get(path, { from, to, preset } = {}) {
+  async get(path, { from, to, preset, version } = {}) {
     const headers = from === undefined && to === undefined ? {} : { Range: `bytes=${from ?? 0}-${to ?? ''}` };
-    return this.#orNull(() => this.#send('GET', `/files/${encodePath(path)}${preset ? `?preset=${encodeURIComponent(preset)}` : ''}`, { headers }));
+    const query = preset ? `?preset=${encodeURIComponent(preset)}` : version ? `?as=${encodeURIComponent(version)}` : '';
+    return this.#orNull(() => this.#send('GET', `/files/${encodePath(path)}${query}`, { headers }));
   }
 
   async info(path) {
@@ -152,6 +153,11 @@ export class ZefirinProject {
 
   async usageDays(days = 30) {
     return (await this.#send('GET', `/usage/days?days=${days}`)).json();
+  }
+
+  // Length, size and versions of a video or audio file. Without a path: what is made now, and what waits.
+  async videos(path) {
+    return (await this.#send('GET', path === undefined ? '/videos' : `/videos/${encodePath(path)}`)).json();
   }
 
   async config() {

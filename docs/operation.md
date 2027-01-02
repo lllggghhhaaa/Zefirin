@@ -8,7 +8,7 @@
 |---|---|---|
 | Settings | `/etc/zefirin/settings.json` | `C:\ProgramData\Zefirin\settings.json` |
 | Program | `/opt/zefirin` | `C:\Program Files\Zefirin` |
-| Restart, after changing the settings | `systemctl restart zefirin` | `Restart-Service Zefirin` |
+| Restart, after changing [settings that need it](settings.md) | `systemctl restart zefirin` | `Restart-Service Zefirin` |
 | Log | `journalctl -u zefirin` | Event log, Application: warnings and errors |
 
 - The service has an account of its own, which can write to its data but not to its program or settings. **For another drive**, give that account the folder first: `chown zefirin: /mnt/disk2/zefirin`, or `icacls D:\zefirin /grant "NT SERVICE\Zefirin:(OI)(CI)F"`.
@@ -63,7 +63,7 @@ A backup is an export to a [connection](api.md#connections) that runs every hour
 
 ## Alerts
 
-`Zefirin:Alerts:Url` gets `ProblemFound` and `ProblemSolved` for the whole server: failed drives, damaged files, missing copies, backups, cold storage, and webhooks that can't be reached. They are sent and signed like [webhooks](api.md#webhooks).
+`Zefirin:Alerts:Url` gets `ProblemFound` and `ProblemSolved` for the whole server: failed drives, damaged files, missing copies, backups, cold storage, videos that can't be processed, and webhooks that can't be reached. They are sent and signed like [webhooks](api.md#webhooks).
 
 ## Updates
 
@@ -96,6 +96,8 @@ All names start with `zefirin_`:
 | `project_…` | Files, size, versions, traffic and space saved per project |
 | `messages_…` | Events for webhooks and CDNs that are waiting, lost or failing |
 | `images_…`, `cold_…` | Answers from the cache, work done and failures |
+| `videos_…` | Versions waiting and made, failures, what replacing originals saved, and the share of the processor |
+| `metadata_…` | Files from which private data was removed, and those where it could not be |
 | `drive_…` | Health, free space and files of each drive |
 | `compact…`, `erased_bytes_total` | Work in the background |
 | `missing_copies`, `damaged_files`, `problems` | **Should be 0** |

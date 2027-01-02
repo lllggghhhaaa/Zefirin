@@ -56,13 +56,15 @@ public sealed partial class StorageEngine
     private async Task<(FileEntry, bool)?> PutUnchangedAsync(
         ProjectIndex index, Guid project, string path, string contentType, ReadOnlyMemory<byte> start, Stream content, PutOptions options, BlobHash expected, CancellationToken cancellationToken)
     {
-        if (index.Find(path) is not { IsExternal: true, Length: <= MaxCheckedBeforeUpload } kept || !IsSame(kept, expected, contentType)) return null;
+        if (index.Find(path) is not { IsExternal: true, Length: <= MaxCheckedBeforeUpload } kept || kept.IsCold || (kept.Hash != expected && kept.SentHash != expected)) return null;
+        if (kept.IsConverted && options.AcceptConverted) contentType = kept.ContentType;
+        if (kept.ContentType != contentType) return null;
 
         // Another upload may replace it meanwhile. Held, its data can still be used for this one.
         var held = kept.Locations.Select(l => l.Drive).Where(d => d.TryHold(kept.ExternalId)).ToList();
         try
         {
-            if (held.Count < kept.Locations.Length || !await HasGoodCopiesAsync(project, kept)) return null;
+            if (held.Count < kept.Locations.Length || !await IsResultAsync(project, kept, expected, options.Metadata) || !await HasGoodCopiesAsync(project, kept)) return null;
 
             using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             sha.AppendData(start.Span);
@@ -82,8 +84,8 @@ public sealed partial class StorageEngine
             }
 
             CheckHash(BlobHash.Read(sha.GetHashAndReset()), options);
-            if (await KeepUnchangedAsync(index, project, path, contentType, expected, options, check: false) is { } same) return (same, false);
-            return await CommitAsync(index, held, options, ToRecord(project, kept) with { Time = DateTimeOffset.UtcNow, Generation = 0, RestoredFrom = 0 }, default);
+            if (await KeepUnchangedAsync(index, project, path, contentType, kept.Hash, options, check: false) is { } same) return (same, false);
+            return await CommitAsync(index, held, options, ToRecord(project, kept) with { Time = DateTimeOffset.UtcNow, Generation = 0, RestoredFrom = 0, SentHash = OtherThan(kept.Hash, options.SentHash ?? expected) }, default);
         }
         finally
         {

@@ -76,7 +76,6 @@ public sealed partial class StorageEngine
         Upload upload, IReadOnlyList<UploadPart> parts, PutOptions options, LargeFileWriter others, CancellationToken cancellationToken)
     {
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var frame = ArrayPool<byte>.Shared.Rent(ChunkedFile.ChunkSize);
         var chunk = ArrayPool<byte>.Shared.Rent(ChunkedFile.ChunkSize);
         try
         {
@@ -87,14 +86,8 @@ public sealed partial class StorageEngine
                 foreach (var stored in part.Chunks!)
                 {
                     var size = (int)Math.Min(ChunkedFile.ChunkSize, part.Length - done);
-                    var data = frame.AsMemory(0, stored.Size);
-                    if (await ReadAsync(upload, data, stored.Offset, cancellationToken) != stored.Size || Crc32C.Compute(data.Span) != stored.Crc) break;
-                    if (stored.Size < size)
-                    {
-                        if (!Compression.TryDecompress(data.Span, chunk.AsSpan(0, size))) break;
-                        data = chunk.AsMemory(0, size);
-                    }
-
+                    var data = chunk.AsMemory(0, size);
+                    if (!await ReadChunkAsync(upload, stored, data, cancellationToken)) break;
                     sha.AppendData(data.Span);
                     crc = Crc32C.Continue(crc, data.Span);
                     done += size;
@@ -128,7 +121,6 @@ public sealed partial class StorageEngine
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(frame);
             ArrayPool<byte>.Shared.Return(chunk);
         }
     }

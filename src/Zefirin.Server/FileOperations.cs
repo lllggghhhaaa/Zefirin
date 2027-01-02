@@ -78,7 +78,7 @@ internal sealed class FileOperations(HttpContext http, Project project, bool isA
         if (!Validation.IsContentType(type)) return Invalid("The content type is not valid.");
         var max = options.MaxFileBytes;
         if (Rules.CheckWrite(project, isAdmin, storage, path, type, ref max, ref condition) is { } refused) return Failed(refused);
-        put = new PutOptions { MaxLength = max, Quota = project.Quota, Precondition = condition, SkipUnchanged = true };
+        put = new PutOptions { MaxLength = max, Quota = project.Quota, Precondition = condition, SkipUnchanged = true, AcceptConverted = project.AcceptsConverted(path), Metadata = Rules.Metadata(project, path) };
         return null;
     }
 

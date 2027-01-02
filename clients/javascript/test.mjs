@@ -32,6 +32,8 @@ try {
   assert.equal((await files.config()).presets, undefined);
   await files.setConfig(config);
   assert.equal((await files.config()).presets.small.width, 100);
+  assert.equal((await files.videos()).waiting, 0);
+  await assert.rejects(files.videos('b/1'), { status: 409, code: 'videos_off' });
   assert.equal(await files.delete('b/1'), true);
   assert.equal(await files.delete('b/1'), false);
 

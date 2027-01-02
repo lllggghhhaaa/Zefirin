@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using Zefirin.Contracts;
 using Zefirin.Imaging;
+using Zefirin.Server.Videos;
 using Zefirin.Storage;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Net.Http.Headers;
@@ -97,18 +98,23 @@ internal static class FilesApi
     }
 
     public static async Task<IResult> DownloadAsync(
-        HttpContext http, Project project, string path, StorageEngine storage, string cacheControl = "private, no-cache")
+        HttpContext http, Project project, string path, StorageEngine storage, string cacheControl = "private, no-cache", ulong? version = null, bool onlyOriginal = false)
     {
-        ulong? version = null;
         if (http.Request.Query["version"] is [{ } wanted, ..])
         {
             if (!ulong.TryParse(wanted, NumberStyles.None, CultureInfo.InvariantCulture, out var number)) return Errors.Invalid("The version must be a number.");
             if (http.Request.Query.ContainsKey("preset")) return Errors.Invalid("Presets are for the current file only.");
+            if (http.Request.Query.ContainsKey("as")) return Errors.Invalid("Only the current file has other versions of its video or sound.");
             version = number;
         }
 
         if (version is null) await http.RequestServices.GetRequiredService<Origins>().EnsureAsync(project, path, http.RequestAborted);
+        if (!onlyOriginal && http.Request.Query["as"] is [{ } other, ..]) return await VideosApi.ServeAsync(http, project, path, other, storage, cacheControl);
         if (http.Request.Query["preset"] is [{ } preset, ..]) return await ImagesApi.ServeAsync(http, project, path, preset, storage, cacheControl);
+
+        // Who watches an original that was replaced meanwhile goes on with it. The parts of two files must not be mixed.
+        if (version is null && http.Request.Headers.IfRange is [{ } part, ..] && storage.Find(project.Id, path) is { IsConverted: true } now
+            && storage.OriginalOf(project.Id, now) is { } original && part == $"\"{original.Hash}\"") version = original.Version;
 
         // Ranges count bytes of the original, so they need it uncompressed.
         var acceptZstd = AcceptsZstd(http.Request) && !http.Request.Headers.ContainsKey(HeaderNames.Range);
@@ -139,6 +145,8 @@ internal static class FilesApi
             }
         }
 
+        if (entry.IsConverted) type = type[..^FileEntry.ConvertedMark.Length];
+        if (type.StartsWith("video/", StringComparison.OrdinalIgnoreCase)) VideosApi.Count(http, project, entry);
         var end = type.IndexOf(';');
         var mediaType = end < 0 ? type : type[..end].Trim();
         var inline = !http.Request.Query.ContainsKey("download")
@@ -245,6 +253,8 @@ internal static class FilesApi
             Quota = project.Quota,
             Precondition = precondition,
             SkipUnchanged = true,
+            AcceptConverted = project.AcceptsConverted(path),
+            Metadata = Rules.Metadata(project, path),
         }, http.RequestAborted);
 
         FileTraffic.SetReceived(http, entry.Length);
@@ -292,5 +302,6 @@ internal static class FilesApi
 
     public static Contracts.FileInfo Info(HttpContext http, ServerOptions options, Project project, FileEntry entry) =>
         new(entry.Path, entry.ContentType, entry.Length, entry.StoredLength, entry.Hash.ToString(), entry.Modified,
-            project.IsPublic(entry.Path) ? (project.Cdn?.BaseUrl ?? options.AddressFor(http)) + PublicFiles.PathOf(project, entry) : null, entry.IsCold);
+            project.IsPublic(entry.Path) ? (project.Cdn?.BaseUrl ?? options.AddressFor(http)) + PublicFiles.PathOf(project, entry) : null, entry.IsCold,
+            entry.WasChanged ? entry.SentHash.ToString() : null);
 }

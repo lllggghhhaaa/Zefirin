@@ -18,9 +18,18 @@ internal static class Rules
         if (rules.Select(r => Validation.CheckPrefix(r.Prefix)).FirstOrDefault(p => p is not null) is { } problem) return problem;
         if (rules.DistinctBy(r => r.Prefix).Count() != rules.Count) return "Two rules have the same prefix.";
         if (rules.Any(r => r.MaxFileBytes < 0)) return "maxFileBytes can't be negative.";
+        if (rules.Any(r => r.Metadata is { } metadata && !Enum.IsDefined(metadata))) return "Unknown metadata.";
         return rules.SelectMany(r => r.ContentTypes ?? []).Any(t => t is null || t.Length > 200 || t.Count(c => c == '/') != 1 || t.Any(c => char.IsWhiteSpace(c) || c == ';'))
             ? "contentTypes must be like 'image/png' or 'image/*'." : null;
     }
+
+    /// <summary>What to remove from photos and videos that are stored there.</summary>
+    public static MetadataRemoval Metadata(Project project, string path) => For(project, path)?.Metadata switch
+    {
+        MetadataHandling.Keep => MetadataRemoval.None,
+        MetadataHandling.RemoveAll => MetadataRemoval.All,
+        _ => MetadataRemoval.Private,
+    };
 
     /// <summary>Null if the file may be stored. Lowers maxLength and tightens the precondition as the rule demands.</summary>
     public static ApiProblem? CheckWrite(Project project, bool isAdmin, StorageEngine storage, string path, string contentType, ref long maxLength, ref Precondition precondition)

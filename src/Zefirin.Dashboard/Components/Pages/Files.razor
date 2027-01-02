@@ -703,6 +703,7 @@
         if (Format.Saved(file.Length, file.StoredLength) is { } saved) yield return ("On the drive", $"{Format.Bytes(file.StoredLength)}, {saved} saved by compression");
         yield return ("Modified", $"{Format.Date(file.Modified)} {Format.Zone}");
         yield return ("SHA-256", file.Sha256);
+        if (file.SentSha256 is { } sent) yield return ("SHA-256 of the upload", $"{sent}. It was changed when it was stored.");
         if (file.PublicUrl is { } url) yield return ("Public address", url);
         if (file.Cold) yield return ("Place", "In cold storage. Reading it takes longer the first time.");
     }

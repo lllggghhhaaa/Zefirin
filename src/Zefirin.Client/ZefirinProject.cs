@@ -170,9 +170,11 @@ public sealed class ZefirinProject(HttpClient http, string project, string key)
     /// <param name="from">First byte to read.</param>
     /// <param name="to">Last byte to read; the end of the file if null.</param>
     /// <param name="preset">For images: gives the image in the size of this preset.</param>
-    public async Task<FileDownload?> OpenAsync(string path, long? from = null, long? to = null, string? preset = null, CancellationToken cancellationToken = default)
+    /// <param name="version">For videos and audio: such as "720p", "poster" or "opus". Gives the original until it is ready.</param>
+    public async Task<FileDownload?> OpenAsync(string path, long? from = null, long? to = null, string? preset = null, string? version = null, CancellationToken cancellationToken = default)
     {
-        var url = FileUrl(path) + (preset is null ? "" : $"?preset={Uri.EscapeDataString(preset)}");
+        var query = preset is not null ? $"?preset={Uri.EscapeDataString(preset)}" : version is not null ? $"?as={Uri.EscapeDataString(version)}" : "";
+        var url = FileUrl(path) + query;
         try
         {
             var response = await SendAsync(() =>
@@ -183,7 +185,7 @@ public sealed class ZefirinProject(HttpClient http, string project, string key)
             }, cancellationToken);
             var headers = response.Content.Headers;
             return new FileDownload(
-                headers.ContentType?.ToString() ?? "application/octet-stream", headers.ContentRange?.Length ?? headers.ContentLength, preset is null ? response.Headers.ETag?.Tag.Trim('"').Split('-')[0] : null, // Without how it was sent, such as "-png".
+                headers.ContentType?.ToString() ?? "application/octet-stream", headers.ContentRange?.Length ?? headers.ContentLength, query.Length == 0 ? response.Headers.ETag?.Tag.Trim('"').Split('-')[0] : null, // Without how it was sent, such as "-png".
                 await response.Content.ReadAsStreamAsync(cancellationToken));
         }
         catch (ZefirinException e) when (e.Status == HttpStatusCode.NotFound)
@@ -299,6 +301,14 @@ public sealed class ZefirinProject(HttpClient http, string project, string key)
     /// <param name="days">Up to 90.</param>
     public Task<IReadOnlyList<UsageDay>> UsageDaysAsync(int days = 30, CancellationToken cancellationToken = default) =>
         ReadAsync(() => new HttpRequestMessage(HttpMethod.Get, $"{Root}/usage/days?days={days}"), ZefirinJson.Default.IReadOnlyListUsageDay, cancellationToken);
+
+    /// <summary>Length, size and versions of a video or audio file. The project's videos must be processed.</summary>
+    public Task<VideoInfo> VideoAsync(string path, CancellationToken cancellationToken = default) =>
+        ReadAsync(() => new HttpRequestMessage(HttpMethod.Get, $"{Root}/videos/{EscapePath(path)}"), ZefirinJson.Default.VideoInfo, cancellationToken);
+
+    /// <summary>What is made from the project's videos, and what waits.</summary>
+    public Task<VideoQueue> VideosAsync(CancellationToken cancellationToken = default) =>
+        ReadAsync(() => new HttpRequestMessage(HttpMethod.Get, $"{Root}/videos"), ZefirinJson.Default.VideoQueue, cancellationToken);
 
     /// <summary>All settings but those with secrets. Needs a key of scope Admin.</summary>
     public Task<ProjectConfig> ConfigAsync(CancellationToken cancellationToken = default) =>

@@ -2,6 +2,7 @@ using Zefirin.Contracts;
 using Zefirin.Server;
 using Zefirin.Server.Adapters;
 using Zefirin.Server.Updates;
+using Zefirin.Server.Videos;
 using Zefirin.Storage;
 
 if (args is [var command, ..] && Commands.Names.Contains(command)) return await Commands.RunAsync(command, args[1..]);
@@ -23,6 +24,8 @@ var options = new ServerOptions();
 builder.Configuration.GetSection("Zefirin").Bind(options);
 if (options.Drives.Count == 0)
     throw new InvalidOperationException("Set Zefirin:Drives to at least one folder, e.g. Zefirin__Drives__0=/mnt/disk1/zefirin.");
+
+if (options.Check() is { } mistake) throw new ArgumentException(mistake);
 
 string FullPath(string path) => Path.GetFullPath(path, settings is null ? builder.Environment.ContentRootPath : Path.GetDirectoryName(settings)!);
 options.Storage.Drives = [.. options.Drives.Select(FullPath)];
@@ -54,6 +57,10 @@ builder.Services.AddSingleton<Traffic>();
 builder.Services.AddSingleton<RateLimits>();
 options.Images.CachePath = FullPath(options.Images.CachePath ?? Path.Combine(storage.DrivePaths[0], "image-cache"));
 options.Images.WorkerPath = Path.GetFullPath(options.Images.WorkerPath ?? Path.Combine("image-worker", "Zefirin.ImageWorker"), AppContext.BaseDirectory);
+if (options.Videos.FfmpegPath is { Length: > 0 } ffmpeg) options.Videos.FfmpegPath = FullPath(ffmpeg);
+options.Videos.CachePath = FullPath(options.Videos.CachePath ?? Path.Combine(storage.DrivePaths[0], "video-cache"));
+options.Videos.WorkPath = FullPath(options.Videos.WorkPath ?? Path.Combine(storage.DrivePaths[0], "video-work"));
+storage.KeepOriginals = options.Videos.KeepOriginal;
 options.ColdCachePath = FullPath(options.ColdCachePath ?? Path.Combine(storage.DrivePaths[0], "cold-cache"));
 if (options.JxlLibrary is { Length: > 0 } jxl)
 {
@@ -75,11 +82,18 @@ builder.Services.AddSingleton<EarlyImages>();
 builder.Services.AddHostedService(services => services.GetRequiredService<EarlyImages>());
 builder.Services.AddSingleton<LosslessImages>();
 builder.Services.AddHostedService(services => services.GetRequiredService<LosslessImages>());
+builder.Services.AddSingleton<MediaRunner>();
+builder.Services.AddSingleton<VideoCache>();
+builder.Services.AddSingleton<VideoMaker>();
+builder.Services.AddSingleton<VideoJobs>();
+builder.Services.AddHostedService(services => services.GetRequiredService<VideoJobs>());
+builder.Services.AddHostedService(services => new LiveSettings(builder.Configuration, options, storage, services.GetRequiredService<VideoJobs>(), services.GetRequiredService<ILogger<LiveSettings>>()));
 builder.Services.AddSingleton<Origins>();
 builder.Services.AddSingleton<ColdStorage>();
 builder.Services.AddHostedService(services => services.GetRequiredService<ColdStorage>());
 builder.Services.AddSingleton<Outbox>();
 builder.Services.AddHostedService(services => services.GetRequiredService<Outbox>());
+builder.Services.AddSingleton<CdnTester>();
 builder.Services.AddSingleton<Usage>();
 builder.Services.AddHostedService(services => services.GetRequiredService<Usage>());
 builder.Services.AddSingleton<Events>();
@@ -125,7 +139,9 @@ app.MapFoldersApi();
 app.MapVersionsApi();
 app.MapUploadsApi();
 app.MapPublicFiles();
+CdnTester.Map(app);
 app.MapImagesApi();
+app.MapVideosApi();
 app.MapConnectionsApi();
 app.MapEventsApi();
 app.MapUpdatesApi();

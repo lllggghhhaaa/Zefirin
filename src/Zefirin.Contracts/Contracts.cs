@@ -29,7 +29,8 @@ public sealed record CreateProject(string Slug, string? Name);
 public sealed record ProjectInfo(
     Guid Id, string Slug, string Name, DateTimeOffset Created, int Files, long Bytes, long StoredBytes, long UploadBytes, ProjectLimits Limits, IReadOnlyList<string> PublicPaths,
     IReadOnlyDictionary<string, ImagePreset> Presets, VersionSettings? Versions = null, int OldVersions = 0, long OldVersionBytes = 0,
-    OriginSettings? Origin = null, IReadOnlyList<PathRule>? Rules = null, ColdInfo? Cold = null, long OldVersionStoredBytes = 0, SavingsInfo? Saved = null, bool StorePngAsJxl = false);
+    OriginSettings? Origin = null, IReadOnlyList<PathRule>? Rules = null, ColdInfo? Cold = null, long OldVersionStoredBytes = 0, SavingsInfo? Saved = null, bool StorePngAsJxl = false,
+    VideoSettings? Videos = null);
 
 /// <summary>What saves space, for one copy of each file. Each byte is saved by only one of these.</summary>
 /// <param name="Compression">Compressed with zstd.</param>
@@ -245,8 +246,9 @@ public sealed record TransferFailure(string Path, string Reason);
 /// PNGs are stored as JPEG XL without loss. That changes their hash, length and type. Who doesn't accept JPEG XL still
 /// gets a PNG with the same pixels, but not the same bytes. Turning it off leaves the files as they are.
 /// </param>
+/// <param name="Videos">Replaces the settings. With Enabled false, videos are not processed any more.</param>
 public sealed record UpdateProject(string? Name = null, IReadOnlyList<string>? PublicPaths = null, ProjectLimits? Limits = null, VersionSettings? Versions = null,
-    IReadOnlyList<PathRule>? Rules = null, bool? StorePngAsJxl = null);
+    IReadOnlyList<PathRule>? Rules = null, bool? StorePngAsJxl = null, VideoSettings? Videos = null);
 
 /// <summary>
 /// All settings of a project but those with secrets: keys, connections, webhooks and the CDN. What is missing is
@@ -258,7 +260,7 @@ public sealed record UpdateProject(string? Name = null, IReadOnlyList<string>? P
 public sealed record ProjectConfig(
     string? Name = null, IReadOnlyList<string>? PublicPaths = null, VersionSettings? Versions = null, ProjectLimits? Limits = null, IReadOnlyList<PathRule>? Rules = null,
     IReadOnlyDictionary<string, ImagePreset>? Presets = null, OriginSettings? Origin = null, ColdSettings? Cold = null, IReadOnlyDictionary<string, BackupSettings>? Backups = null,
-    bool? StorePngAsJxl = null);
+    bool? StorePngAsJxl = null, VideoSettings? Videos = null);
 
 /// <param name="Changes">The parts that are different now, or would be with dryRun, such as "presets".</param>
 public sealed record ConfigResult(IReadOnlyList<string> Changes, ProjectConfig Config);
@@ -267,8 +269,10 @@ public sealed record ConfigResult(IReadOnlyList<string> Changes, ProjectConfig C
 /// <param name="StoredLength">Bytes on the drive; less than Length if the file is compressed.</param>
 /// <param name="Cold">In cold storage: reading it takes longer the first time.</param>
 /// <param name="PublicUrl">For public files: an address that always shows this content, so caches can keep it forever.</param>
+/// <param name="SentSha256">Hash of what was uploaded, if that is not what is stored: private data was removed from it. Null if it is.</param>
 public sealed record FileInfo(
-    string Path, string ContentType, long Length, long StoredLength, string Sha256, DateTimeOffset Modified, string? PublicUrl = null, bool Cold = false);
+    string Path, string ContentType, long Length, long StoredLength, string Sha256, DateTimeOffset Modified, string? PublicUrl = null, bool Cold = false,
+    string? SentSha256 = null);
 
 public enum ImageFit
 {
@@ -507,6 +511,7 @@ public sealed record StartUpdate(string Version, bool Confirmed = false);
 [JsonSerializable(typeof(EventBatch))]
 [JsonSerializable(typeof(IReadOnlyList<WebhookInfo>))]
 [JsonSerializable(typeof(CdnInfo))]
+[JsonSerializable(typeof(CdnTest))]
 [JsonSerializable(typeof(UsageInfo))]
 [JsonSerializable(typeof(IReadOnlyList<UsageDay>))]
 [JsonSerializable(typeof(ServerUsage))]
@@ -525,6 +530,8 @@ public sealed record StartUpdate(string Version, bool Confirmed = false);
 [JsonSerializable(typeof(CreatedSigningKey))]
 [JsonSerializable(typeof(SignRequest))]
 [JsonSerializable(typeof(SignedUrl))]
+[JsonSerializable(typeof(VideoInfo))]
+[JsonSerializable(typeof(VideoQueue))]
 [JsonSerializable(typeof(ServerStats))]
 [JsonSerializable(typeof(UpdateInfo))]
 [JsonSerializable(typeof(StartUpdate))]

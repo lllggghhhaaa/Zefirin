@@ -132,7 +132,13 @@ public sealed class ZefirinClient(HttpClient http, AuthenticationStateProvider a
 
     public Task PurgeCdnAsync(string project) => SendAsync(HttpMethod.Post, $"{Url(project)}/cdn/purge");
 
+    /// <summary>Takes up to a minute if the CDN is slow.</summary>
+    public Task<CdnTest> TestCdnAsync(string project) => SendAsync(HttpMethod.Post, $"{Url(project)}/cdn/test", ZefirinJson.Default.CdnTest);
+
     public Task DeleteCdnAsync(string project) => SendAsync(HttpMethod.Delete, $"{Url(project)}/cdn");
+
+    /// <summary>What is made from the project's videos, and what waits.</summary>
+    public Task<VideoQueue> VideosAsync(string project) => SendAsync(HttpMethod.Get, $"{Url(project)}/videos", ZefirinJson.Default.VideoQueue);
 
     public Task<ProjectConfig> ConfigAsync(string project) => SendAsync(HttpMethod.Get, $"{Url(project)}/config", ZefirinJson.Default.ProjectConfig);
 

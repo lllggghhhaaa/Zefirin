@@ -96,6 +96,7 @@ internal sealed class Origins(Catalog catalog, StorageEngine storage, Transfers 
                         ExpectedHash = head.Hash,
                         Quota = project.Quota,
                         Precondition = new Precondition(true, null),
+                        Metadata = Rules.Metadata(project, path),
                     }, CancellationToken.None);
                 }
                 catch (StorageException e) when (e.Error == StorageError.PreconditionFailed)
